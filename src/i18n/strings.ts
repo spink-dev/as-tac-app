@@ -1,3 +1,12 @@
+import { fieldStrings } from './modules/field';
+import { geoStrings } from './modules/geo';
+import { libraryStrings } from './modules/library';
+import { liveStrings } from './modules/live';
+import { phasesStrings } from './modules/phases';
+import { relayStrings } from './modules/relay';
+import { terrainStrings } from './modules/terrain';
+import { workspaceStrings } from './modules/workspace';
+
 /** [de-CH, en]. Swiss spelling: "ss" instead of "ß". */
 export const S = {
     'app.tagline': ['Karte, Plan und Briefing – auch ohne Netz.', 'Map, plan and briefing – even without signal.'],
@@ -659,6 +668,15 @@ export const S = {
     'update.changelog': ['Alle Änderungen (CHANGELOG, Deutsch)', 'All changes (CHANGELOG, German)'],
     'error.generic': ['Etwas ist schiefgelaufen.', 'Something went wrong.'],
     'error.storage': ['Der Browser hat den Speicher verweigert. Privates Fenster? Speicherplatz?', 'The browser refused storage. Private window? Disk space?'],
+
+    ...fieldStrings,
+    ...geoStrings,
+    ...libraryStrings,
+    ...liveStrings,
+    ...phasesStrings,
+    ...relayStrings,
+    ...terrainStrings,
+    ...workspaceStrings,
 } as const;
 
 export type StringKey = keyof typeof S;
