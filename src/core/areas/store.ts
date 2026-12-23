@@ -190,11 +190,19 @@ export async function installBundled(id: string, onProgress?: Progress): Promise
 
 export async function ensureArea(id: string, onProgress?: Progress): Promise<AreaMeta | null> {
     const existing = await hasArea(id);
-    if (existing) {
+    if (existing && !(existing.partial && isBundled(id))) {
         return existing;
     }
     if (isBundled(id)) {
-        return installBundled(id, onProgress);
+        try {
+            return await installBundled(id, onProgress);
+        } catch (error) {
+            // Parts of the map that another device passed on are better than none.
+            if (existing) {
+                return existing;
+            }
+            throw error;
+        }
     }
     return null;
 }

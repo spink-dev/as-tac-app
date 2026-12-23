@@ -55,6 +55,7 @@ export const libraryStrings = {
     'import.mapLoad': ['Die Grundkarte «{name}» wird beim Öffnen geladen ({size}). Dafür brauchst du Internet.', 'The base map “{name}” loads when you open the plan ({size}). You need internet for that.'],
     'import.mapMissing': ['Die Grundkarte fehlt. Lass dir den Plan als Datei mit Grundkarte schicken.', 'The base map is missing. Ask for the plan as a file with its base map.'],
     'import.noticeMissing': ['Die Grundkarte dieses Plans fehlt auf diesem Gerät. Lass sie dir als Datei schicken.', 'This plan’s base map is not on this device. Ask for it as a file.'],
+    'import.noticeParts': ['Von der Grundkarte ist nur ein Teil auf diesem Gerät. Ganze Karte ({size}) laden?', 'Only part of the base map is on this device. Load the whole map ({size})?'],
     'import.noticeLoad': ['Die Grundkarte ({size}) ist noch nicht auf diesem Gerät.', 'The base map ({size}) is not on this device yet.'],
     'import.noticeOffline': ['Die Grundkarte ({size}) ist noch nicht auf diesem Gerät. Lade sie, sobald du Internet hast.', 'The base map ({size}) is not on this device yet. Load it once you have internet.'],
     'import.pictureTitle': ['Bild als Karte', 'Picture as a map'],

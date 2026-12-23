@@ -46,7 +46,7 @@ export interface TerrainParcel {
 }
 
 /** The ground of an area at the finest zoom that is complete and fits a code, exactly as stored. */
-export async function packTerrain(area: { id: string; name: string; bounds: Bounds }): Promise<TerrainParcel> {
+export async function packTerrain(area: { id: string; name: string; bounds: Bounds }, budget = MAX_TRANSFER): Promise<TerrainParcel> {
     const meta = usableTerrain(await loadTerrain(area.id), area.bounds);
     if (!meta) {
         throw new Error('terrain-none');
@@ -65,7 +65,7 @@ export async function packTerrain(area: { id: string; name: string; bounds: Boun
             tiles.push({ key, bytes });
         }
         const { head: grid, data } = await packInWorker(area.bounds, zoom, tiles);
-        if (data.length <= MAX_TRANSFER) {
+        if (data.length <= Math.min(budget, MAX_TRANSFER)) {
             return {
                 head: {
                     v: PACK_VERSION, area: area.id, name: area.name.slice(0, 200), bounds: area.bounds, sources: meta.sources, grid,
@@ -94,11 +94,21 @@ export async function hasAsFine(area: { id: string; bounds: Bounds }, head: Terr
     return meta !== null && meta.maxZoom >= head.grid.z;
 }
 
-/** Unpack, compare with the sender's hash, and only then store. */
+type Tiles = Awaited<ReturnType<typeof unpackInWorker>>;
+
+/** Unpack and compare with the sender's hash; stores nothing. */
+export function checkTerrain(parcel: TerrainParcel): Promise<Tiles> {
+    return unpackInWorker(parcel.head.grid, parcel.data);
+}
+
+export function storeTerrain(area: { id: string; bounds: Bounds }, parcel: TerrainParcel, tiles: Tiles): Promise<TerrainMeta> {
+    return storeReceived(area, parcel.head, tiles);
+}
+
+/** Checked first, and only then stored. */
 export async function takeTerrain(area: { id: string; bounds: Bounds }, parcel: TerrainParcel): Promise<TerrainMeta> {
     if (!sameBounds(area.bounds, parcel.head.bounds as Bounds)) {
         throw new Error('terrain-other-area');
     }
-    const tiles = await unpackInWorker(parcel.head.grid, parcel.data);
-    return storeReceived(area, parcel.head, tiles);
+    return storeTerrain(area, parcel, await checkTerrain(parcel));
 }

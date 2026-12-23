@@ -6,6 +6,7 @@
 - **Eigener runder Code:** Weitergeben zeigt statt eines QR-Codes den runden Code von AS-TAC, wahlweise «Schnell» (farbig, etwa viermal so viel pro Bild) oder «Sicher» (schwarzweiss). Der Empfänger erkennt die Art selbst; beim Wechsel bleibt der Fortschritt. QR bleibt als gröbste Stufe. Nur AS-TAC liest den runden Code (`docs/round-code.md`). Nur mit simulierter Kamera geprüft.
 - **Gelände weitergeben:** Die Höhendaten eines Feldes gehen als bewegter Code von Gerät zu Gerät, ohne Netz und als exakte Kopie; vor dem Speichern wird jede Höhe mit dem Sender verglichen (`docs/relay.md`). Mahlwinkel: 193 KB. Nur mit simulierter Kamera geprüft.
 - **Einladung für Admins:** Link und Code stehen zuerst, der QR-Code ist zuschaltbar.
+- **Ganzer Plan in einer Übertragung:** Beim Weitergeben lässt sich wählen, was mitgeht: Plan, einzelne Ebenen der OpenStreetMap-Karte und Höhendaten. Alles wird vor dem Speichern mit dem Sender verglichen. Mahlwinkel komplett: 234 KB. Bildkarten gehen weiterhin nur als Planarchiv. Nur mit simulierter Kamera geprüft.
 
 ## 1.0.0-alpha.6 — 2026-12-23
 
