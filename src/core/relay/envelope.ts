@@ -7,13 +7,14 @@ import { PUBLIC_KEY_BYTES, sign, SIGNATURE_BYTES, verify, type SigningKey } from
  *   plan    flags · [root key 65 · signer key 65 · signature 64 · roster] · length (4) · body
  *   key     JSON { k, n }                     an admin's public key, shown to the owner
  *   roster  root key 65 · roster              the owner's answer: who may sign this plan
+ *   terrain length (2) · JSON · packed heights public ground data, unsigned (`core/terrain/transfer.ts`)
  *
  * roster = length (2) · JSON · root's signature (64), or just length 0. Signatures cover the exact
  * bytes, preceded by a text that names their purpose, so one kind can never pass for another.
  */
 const MAGIC = [0x41, 0x53, 0x54, 0x52];
 const VERSION = 1;
-const KIND = { plan: 1, key: 2, roster: 3 } as const;
+const KIND = { plan: 1, key: 2, roster: 3, terrain: 4 } as const;
 const SIGNED = 1;
 const MAX_ROSTER = 4096;
 const encoder = new TextEncoder();
@@ -33,7 +34,8 @@ export interface Seal {
 export type Envelope =
     | { kind: 'plan'; seal: Seal | null; body: Uint8Array }
     | { kind: 'key'; json: Uint8Array }
-    | { kind: 'roster'; root: Uint8Array; roster: RosterBlock };
+    | { kind: 'roster'; root: Uint8Array; roster: RosterBlock }
+    | { kind: 'terrain'; json: Uint8Array; data: Uint8Array };
 
 function join(...parts: (Uint8Array | number[])[]): Uint8Array {
     const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
@@ -73,6 +75,8 @@ export function packEnvelope(envelope: Envelope): Uint8Array {
             return join(head, envelope.json);
         case 'roster':
             return join(head, envelope.root, rosterBytes(envelope.roster));
+        case 'terrain':
+            return join(head, u16(envelope.json.length), envelope.json, envelope.data);
     }
 }
 
@@ -133,6 +137,10 @@ export function readEnvelope(bytes: Uint8Array): Envelope {
                 throw new Error('relay-format');
             }
             return end({ kind: 'roster', root, roster });
+        }
+        case KIND.terrain: {
+            const [high, low] = take(2);
+            return end({ kind: 'terrain', json: take(high * 256 + low), data: take(bytes.length - at) });
         }
         default:
             throw new Error('relay-newer');

@@ -12,6 +12,8 @@ const ERRORS: Record<string, StringKey> = {
     'terrain-damaged': 'terrain.error.damaged',
     'terrain-decode': 'terrain.error.damaged',
     'terrain-inexact': 'terrain.error.inexact',
+    'terrain-differs': 'terrain.error.differs',
+    'terrain-other-area': 'terrain.error.otherArea',
 };
 
 export function terrainErrorText(error: unknown): string {

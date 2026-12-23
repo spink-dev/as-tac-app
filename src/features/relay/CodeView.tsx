@@ -7,6 +7,8 @@ import { useT } from '../../i18n';
 import { Button } from '../../ui/components';
 import { useAwake } from './useAwake';
 
+/** Ground heights: 2.4 times the content per code, for a camera picture of 1080 lines (docs/relay.md). */
+const DENSE = { version: 25, capacity: 997, fps: 10 };
 /** Code size and pace: QR version, bytes it carries at error correction M, codes per second. */
 const FINE = { version: 15, capacity: 412, fps: 10 };
 const COARSE = { version: 10, capacity: 213, fps: 6 };
@@ -45,7 +47,7 @@ function draw(canvas: HTMLCanvasElement, frame: Uint8Array, version: number | nu
 }
 
 /** Shows bytes as a code: still when one is enough, otherwise moving until the dialog closes. */
-export function CodeView({ bytes, label }: { bytes: Uint8Array; label: string }) {
+export function CodeView({ bytes, label, dense = false }: { bytes: Uint8Array; label: string; dense?: boolean }) {
     const t = useT();
     const canvas = useRef<HTMLCanvasElement>(null);
     const [coarse, setCoarse] = useState(false);
@@ -53,7 +55,7 @@ export function CodeView({ bytes, label }: { bytes: Uint8Array; label: string })
     const [source, setSource] = useState<FrameSource | null>(null);
     const red = usePrefs((state) => state.appearance) === 'red';
     const awake = useAwake(true);
-    const pace = coarse ? COARSE : FINE;
+    const pace = dense ? (coarse ? FINE : DENSE) : coarse ? COARSE : FINE;
 
     useEffect(() => {
         let current = true;

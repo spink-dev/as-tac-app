@@ -61,7 +61,7 @@ export function startScanner(video: HTMLVideoElement, events: ScannerEvents): ()
         }
         opening = true;
         try {
-            const next = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
+            const next = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } } });
             if (ended || document.hidden) {
                 next.getTracks().forEach((track) => track.stop());
                 return;

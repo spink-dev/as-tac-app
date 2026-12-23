@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
-import { Mountain, RefreshCw, Trash2 } from 'lucide-react';
+import { Mountain, QrCode, RefreshCw, ScanLine, Trash2 } from 'lucide-react';
+import { showDialog } from '../../core/store/dialogs';
 import { useOnline } from '../../core/net';
 import type { AreaMeta } from '../../core/areas/types';
 import { toast } from '../../core/store/ui';
@@ -66,6 +67,7 @@ export function TerrainDownload({ area }: { area: Pick<AreaMeta, 'id' | 'name' |
                     {meta.state === 'tiles' ? t('terrain.deriving') : `${t('terrain.title')} · ${t('terrain.stored', { size: formatBytes(meta.byteSize) })}`}
                     {meta.state === 'ready' ? <span className={`terrain-dl__quality ${meta.quality === 'coarse' ? 'is-coarse' : ''}`}>{qualityText(meta)}</span> : null}
                 </span>
+                {meta.state === 'ready' ? <IconButton small label={`${t('terrain.title')}: ${t('terrain.pass')}`} onClick={() => showDialog('share', { terrain: { id: area.id, name: area.name, bounds: area.bounds } })} data-testid="terrain-pass"><QrCode size={16} /></IconButton> : null}
                 <IconButton small label={`${t('terrain.title')}: ${t('terrain.reload')}`} disabled={!online} onClick={() => void start()}><RefreshCw size={16} /></IconButton>
                 <IconButton small label={`${t('terrain.title')}: ${t('terrain.remove')}`} onClick={() => {
                     void deleteTerrain(area.id).then(() => toast(t('terrain.removed', { name: area.name })));
@@ -91,6 +93,7 @@ export function TerrainDownload({ area }: { area: Pick<AreaMeta, 'id' | 'name' |
             <Button small disabled={!online || !size} onClick={() => void start()} data-testid="terrain-get">
                 <Mountain size={16} aria-hidden /> {partial ? t('terrain.resume') : t('terrain.get')}
             </Button>
+            <IconButton small label={`${t('terrain.title')}: ${t('terrain.byCode')}`} onClick={() => showDialog('qrReceive')} data-testid="terrain-receive"><ScanLine size={16} /></IconButton>
             <span className="terrain-dl__text terrain-dl__hint num">{hint}</span>
         </div>
     );

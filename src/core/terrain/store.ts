@@ -5,9 +5,9 @@ import type { Bounds } from '../geo/geo';
 import type { LngLat } from '../model/schema';
 import { decodeInWorker, deriveInWorker } from './client';
 import { terrainDb } from './db';
-import { deriveTerrain, downloadTerrain, readTile, removeTerrain, sameBounds, tileKeys, type TerrainProgress } from './download';
+import { deriveTerrain, downloadTerrain, readTile, removeTerrain, sameBounds, storeTiles, tileKeys, type TerrainProgress } from './download';
 import { neededKeys, sampleHeight, type HeightSample, type HeightTile } from './sample';
-import { TERRAIN_FORMAT_VERSION, type TerrainMeta } from './types';
+import { TERRAIN_FORMAT_VERSION, type TerrainMeta, type TerrainQuality, type TerrainSource } from './types';
 
 const VIEW_KEY = 'as-tac.terrain';
 
@@ -105,6 +105,27 @@ export async function startTerrain(area: { id: string; bounds: Bounds }): Promis
     } finally {
         running.delete(area.id);
         setJob(area.id, undefined);
+    }
+}
+
+/** Ground from another phone, already compared with the sender's hash. Replaces what is stored for the area. */
+export async function storeReceived(area: { id: string; bounds: Bounds }, from: { sources: TerrainSource[]; quality: TerrainQuality }, tiles: { key: string; bytes: Uint8Array }[]): Promise<TerrainMeta> {
+    if (running.has(area.id)) {
+        throw new Error('terrain-busy');
+    }
+    running.set(area.id, new AbortController());
+    void requestPersistence();
+    try {
+        const stored = await storeTiles(area, from, tiles);
+        dropTiles(area.id);
+        const meta = await deriveTerrain(stored, deriveInWorker);
+        setMeta(area.id, meta);
+        return meta;
+    } catch (error) {
+        setMeta(area.id, (await terrainDb.sets.get(area.id).catch(() => undefined)) ?? null);
+        throw error;
+    } finally {
+        running.delete(area.id);
     }
 }
 
@@ -218,7 +239,10 @@ export async function heightReader(areaId: string, points: readonly LngLat[]): P
         }
         tiles.set(key, tile);
     }));
-    return (point) => sampleHeight(point, (key) => tiles.get(key));
+    const meta = await loadTerrain(areaId);
+    const [west, south, east, north] = meta?.received ? meta.bounds : [-180, -90, 180, 90];
+    // Received ground ends at the area: what its tiles hold beyond is only there for drawing.
+    return (point) => (point[0] < west || point[0] > east || point[1] < south || point[1] > north ? null : sampleHeight(point, (key) => tiles.get(key)));
 }
 
 registerStorageSize('terrain', async () => (await terrainDb.sets.toArray()).reduce((sum, set) => sum + set.byteSize, 0));

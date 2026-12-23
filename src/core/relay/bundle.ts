@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { inflateCapped } from '../files/zip';
 import { migrateProject } from '../model/migrations';
 import type { Project } from '../model/schema';
+import { TerrainHeadSchema, type TerrainParcel } from '../terrain/transfer';
 import { MAX_PAYLOAD } from './fountain';
 import { packEnvelope, readEnvelope, sealPlan, sealRoster, verifyPlan, verifyRoster, type RosterBlock, type Seal } from './envelope';
 import { fromBase64, PUBLIC_KEY_BYTES, toBase64, type SigningKey } from './keys';
@@ -10,6 +11,8 @@ import { fromBase64, PUBLIC_KEY_BYTES, toBase64, type SigningKey } from './keys'
 /** A plan inflates to well under this; anything larger is refused before it is parsed. */
 const MAX_BODY = 8 * 1024 * 1024;
 export const MAX_ADMINS = 12;
+/** Largest plan passed on: at 10 codes per second about a minute without losses. */
+export const MAX_PLAN = 256 * 1024;
 
 const planId = z.string().min(1).max(80);
 const name = z.string().max(40);
@@ -88,7 +91,8 @@ export interface Bundle {
 export type Received =
     | Bundle
     | { kind: 'key'; key: Uint8Array; name: string }
-    | { kind: 'roster'; root: Uint8Array; roster: Roster };
+    | { kind: 'roster'; root: Uint8Array; roster: Roster }
+    | ({ kind: 'terrain' } & TerrainParcel);
 
 const encoder = new TextEncoder();
 
@@ -136,6 +140,10 @@ export function packKey(key: Uint8Array, owner: string): Uint8Array {
 
 export function packRoster(root: Uint8Array, roster: Roster): Uint8Array {
     return packEnvelope({ kind: 'roster', root, roster: roster.block });
+}
+
+export function packTerrainParcel({ head, data }: TerrainParcel): Uint8Array {
+    return packEnvelope({ kind: 'terrain', json: encoder.encode(JSON.stringify(head)), data });
 }
 
 export interface BundleInput {
@@ -188,6 +196,12 @@ export async function openReceived(bytes: Uint8Array): Promise<Received> {
     }
     if (envelope.kind === 'roster') {
         return { kind: 'roster', root: envelope.root, roster: await openRoster(envelope.root, envelope.roster) };
+    }
+    if (envelope.kind === 'terrain') {
+        return { kind: 'terrain', head: check(TerrainHeadSchema, parseJson(envelope.json)), data: envelope.data };
+    }
+    if (bytes.length > MAX_PLAN) {
+        throw new Error('relay-too-large');
     }
     const { seal, body } = envelope;
     if (seal && !(await verifyPlan(seal, body))) {

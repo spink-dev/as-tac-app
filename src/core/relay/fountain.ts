@@ -8,8 +8,8 @@
  * payload decides at the end; on a mismatch everything is thrown away and reception starts anew.
  */
 
-/** Largest payload sent by code: at 10 frames/s this takes about a minute without losses. */
-export const MAX_PAYLOAD = 256 * 1024;
+/** Largest payload sent by code (ground heights; plans stay below `MAX_PLAN`). */
+export const MAX_PAYLOAD = 512 * 1024;
 const HEAD = 16;
 const HASH = 32;
 const MAGIC = 0x41;

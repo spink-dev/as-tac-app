@@ -6,13 +6,13 @@ import { usePrefs } from '../../core/store/prefs';
 import { useProject } from '../../core/store/project';
 import { useUi, toast } from '../../core/store/ui';
 import { shareFile } from '../../core/files/save';
-import { MAX_PAYLOAD } from '../../core/relay/fountain';
 import { existingKey, fingerprint, ownName, sameBytes } from '../../core/relay/keys';
 import { claimPlan, myKeyCode, prepareSend, removeAdmin, sendState, type SendState } from '../../core/relay/send';
 import { relayFile } from '../../core/relay/file';
-import type { Bundle } from '../../core/relay/bundle';
+import { MAX_PLAN, type Bundle } from '../../core/relay/bundle';
 import { Button, Dialog, Field, IconButton } from '../../ui/components';
 import { CodeView } from './CodeView';
+import { SendTerrain, type TerrainArea } from './SendTerrain';
 import { relayErrorText } from './errors';
 import { useViewFocus } from './useViewFocus';
 
@@ -25,6 +25,8 @@ type View =
 
 export interface SendPayload {
     projectId?: string;
+    /** Pass on the ground of this area instead of a plan. */
+    terrain?: TerrainArea;
 }
 
 function Claim({ onYes, onNo }: { onYes: () => void; onNo: () => void }) {
@@ -98,8 +100,14 @@ function Admins({ state, onChanged, onKey }: { state: SendState; onChanged: () =
     ) : null;
 }
 
-/** «Weitergeben»: the newest signed state of the plan as a moving code. */
 export function SendDialog() {
+    const terrain = useDialogs((state) => (state.payload as SendPayload | null)?.terrain);
+    const hide = useDialogs((state) => state.hide);
+    return terrain ? <SendTerrain area={terrain} onClose={hide} /> : <SendPlan />;
+}
+
+/** «Weitergeben»: the newest signed state of the plan as a moving code. */
+function SendPlan() {
     const t = useT();
     const locale = usePrefs((state) => state.locale);
     const payload = useDialogs((state) => state.payload as SendPayload | null);
@@ -171,7 +179,7 @@ export function SendDialog() {
                 const maps = bundle.project.images.map((image) => image.name);
                 return (
                     <>
-                        {bundle.bytes.length > MAX_PAYLOAD
+                        {bundle.bytes.length > MAX_PLAN
                             ? <p className="notice notice--warn"><AlertTriangle size={18} /> {t('relay.tooLarge')}</p>
                             : <CodeView bytes={bundle.bytes} label={t('relay.codeLabel', { name: bundle.project.name })} />}
                         <div className="relay-facts" data-testid="relay-facts">
@@ -182,7 +190,7 @@ export function SendDialog() {
                         {state.outdated ? <p className="notice notice--warn" data-testid="relay-outdated"><AlertTriangle size={18} /> <span>{t('relay.outdated', { time: formatDateTime(bundle.signedAt, locale) })}</span></p> : null}
                         {bundle.seal ? null : <p className="notice notice--warn"><ShieldOff size={18} /> {t('relay.unsignedSend')}</p>}
                         {maps.length > 0 ? <p className="field__hint">{t('relay.mapsNotSent', { n: maps.length, names: maps.join(', ') })}</p> : null}
-                        {bundle.bytes.length > MAX_PAYLOAD ? null : <Button block onClick={() => void asFile(bundle)} data-testid="relay-file"><FileUp size={18} /> {t('relay.asFile')}</Button>}
+                        {bundle.bytes.length > MAX_PLAN ? null : <Button block onClick={() => void asFile(bundle)} data-testid="relay-file"><FileUp size={18} /> {t('relay.asFile')}</Button>}
                         <Admins state={state} onChanged={() => void showPlan().catch(fail)} onKey={showKey} />
                     </>
                 );

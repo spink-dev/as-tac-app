@@ -15,6 +15,12 @@ export function isElevationWebp(bytes: Uint8Array): boolean {
     return (size & 0x3fff) + 1 === TILE_PX && ((size >>> 14) & 0x3fff) + 1 === TILE_PX;
 }
 
+/** Tiles made on this device from received heights (`grid.ts`): PNG, 512 x 512, 8 bit RGB. */
+export function isElevationPng(bytes: Uint8Array): boolean {
+    const head = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, TILE_PX >> 8, TILE_PX & 255, 0, 0, TILE_PX >> 8, TILE_PX & 255, 8, 2, 0, 0, 0];
+    return bytes.length > head.length && head.every((byte, i) => bytes[i] === byte);
+}
+
 /** Pixels exactly as stored: no colour conversion, no premultiplied alpha. */
 async function pixels(blob: Blob): Promise<ImageData> {
     const bitmap = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
@@ -81,12 +87,13 @@ export function heightsFromPixels(data: Uint8ClampedArray | Uint8Array, size = T
 }
 
 export async function decodeTile(bytes: ArrayBuffer): Promise<HeightTile> {
-    if (!isElevationWebp(new Uint8Array(bytes))) {
+    const png = isElevationPng(new Uint8Array(bytes));
+    if (!png && !isElevationWebp(new Uint8Array(bytes))) {
         throw new Error('terrain-tile');
     }
     if (typeof OffscreenCanvas === 'undefined' || !(await readsExactly())) {
         throw new Error('terrain-inexact');
     }
-    const image = await pixels(new Blob([bytes], { type: 'image/webp' }));
+    const image = await pixels(new Blob([bytes], { type: png ? 'image/png' : 'image/webp' }));
     return heightsFromPixels(image.data);
 }
