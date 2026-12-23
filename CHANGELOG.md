@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.0-alpha.6 — 2026-12-23
+
+- **Live bearbeiten ohne Verlust:** Änderungen mehrerer Admins werden feldweise zusammengeführt (`src/core/live/merge.ts`), auch nach einer Zeit ohne Netz. Was sich widerspricht, bleibt als Eintrag stehen, bis jemand entscheidet; Entscheide lassen sich zurücknehmen. Abgelehnte Änderungen bleiben auf dem Gerät und sind gelistet. Hinweis «… bearbeitet gerade» für Besitzer und Admins.
+- **Öffentlicher Ansichtslink:** Der Besitzer kann einen Link freigeben, mit dem jeder den Plan ohne Konto ansehen, aber nicht ändern kann. Der Link zeigt keine Mitglieder, keinen Chat und keinen Verlauf und lässt sich jederzeit schliessen.
+- **Weitergeben ohne Netz:** Ein Plan geht von Bildschirm zu Kamera als bewegter QR-Code oder als Datei (`docs/relay.md`). Stände sind signiert; ältere werden abgelehnt, fremde öffnen nur als Kopie. Wer einen Plan empfangen hat, kann ihn weitergeben.
+- **Gelände:** Relief, Höhenlinien, Höhe am Punkt, Profil und Sichtlinie aus Höhendaten, je Gebiet einmal geladen (Mahlwinkel 1,2 MB), danach offline.
+- **Startseite:** Pläne und Gebiete als Karten; Suche, Anheften, «Alle Pläne sichern» und Wiederherstellen, ohne einen Plan zu ersetzen. Import von GPX und KML.
+- **Planen:** Phasenstreifen mit gedämpften anderen Phasen, Phasen-Chips im Inspector, Briefing mit Wiedergabe; klare Rangfolge auf der Karte; mehrere Objekte auswählen, ziehen, kopieren; Einrasten; beschriftete Panel-Leiste. Auf dem Telefon verschiebt Wischen die Karte, nur Ausgewähltes lässt sich ziehen.
+- **Feld und Genauigkeit:** Distanzen und Flächen auf dem Ellipsoid, wählbarer Nordbezug (geografisch, magnetisch nach WMM2025, Gitter), MGRS an Zonengrenzen, Genauigkeit der Bildausrichtung. Pfade lassen sich auch in Plänen aufnehmen, die man nur ansehen darf; sie bleiben auf dem Gerät.
+- **Speichern:** Änderungen überstehen sofortiges Neuladen und Schliessen; zwei Fenster überschreiben sich nicht mehr, der zweite Stand wird eine Kopie; Reparatur beschädigter Pläne; kürzere Links und QR-Codes. Ältere App-Versionen melden bei den kurzen QR-Codes «neuere Version».
+- **Server (optional):** neue Migration `20261223000001_live_limits.sql` mit Grenzen für den kostenlosen Supabase-Tarif, Verlauf und Ansichtslink. Sie muss vor dem Ausliefern dieser Version eingespielt werden; Einrichtung in `supabase/README.md`.
+- **Nicht geprüft:** echte Telefone, Safari, ein echtes Supabase-Projekt.
+
 ## 1.0.0-alpha.5 — 2026-11-09
 
 - **Riedikon entfernt:** Das «Ausbildungszentrum Riedikon» ist nicht mehr im Katalog (Eintrag und Datei `public/maps/ch/riedikon.926d41a7.geojson`); die Schweiz hat noch den Steinbruch Dielsdorf. 35 Felder in 13 Ländern. Wer das Feld schon gespeichert hat, behält es als eigenes Gebiet; Pläne darauf öffnen weiter. Apps bis alpha.4 können Riedikon danach nicht mehr neu laden (Ausnahme von der Regel, alte Felddateien liegen zu lassen).

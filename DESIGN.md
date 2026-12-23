@@ -14,14 +14,22 @@ AS-TAC-Zeichen (zwei gerichtete A-Segmente) und Signalorange bleiben. Graphit-Fl
 | --- | --- | --- | --- | --- |
 | Tag | `oklch(0.955 0.004 250)` | `oklch(0.255 0.012 250)` | `oklch(0.53 0.155 40)` | Sonne, Planung |
 | Dunkel | `oklch(0.205 0.008 250)` | `oklch(0.915 0.006 250)` | `oklch(0.74 0.13 48)` | Dämmerung |
-| Rotlicht | `oklch(0.13 0.025 25)` | `oklch(0.67 0.15 28)` | `oklch(0.7 0.16 30)` | Nacht, Dunkeladaption |
+| Rotlicht | `oklch(0.13 0.025 25)` | `oklch(0.72 0.145 28)` | `oklch(0.7 0.16 30)` | Nacht, Dunkeladaption |
 
-Rotlicht färbt Oberfläche und – abschaltbar – die Karte über einen SVG-Farbfilter. Zustände bleiben im Rotlicht zusätzlich textlich unterscheidbar (Teamkürzel, Status in Labels). Der Wechsel erfolgt ohne Neuaufbau der Karte; Ausschnitt, Entwurf und Auswahl bleiben erhalten.
+Rotlicht färbt Oberfläche und – abschaltbar – die Karte über einen SVG-Farbfilter. Zustände bleiben im Rotlicht zusätzlich ohne Farbe unterscheidbar (Seiten über Form und Teamkürzel, Status in Labels). Der Wechsel erfolgt ohne Neuaufbau der Karte; Ausschnitt, Entwurf und Auswahl bleiben erhalten.
+
+## Boden
+
+Die Karte zeigt einen Ort, kein Schema: Relief und Höhenlinien liegen unter allem anderen und bleiben leise. In flachem Gelände wird das Relief überhöht (die App sagt um wie viel); Höhen, Profile und Sichtlinien rechnen immer mit den echten Werten. Die Startseite zeigt Pläne und Gebiete als Karten, nicht als Textzeilen.
+
+## Rangfolge auf der Karte
+
+Nicht alles ist gleich laut. HQ, Ziele und Ausgewähltes liegen oben und tragen immer ihren Namen; Gebäude sind kleine, ruhige Zeichen, deren Namen erst beim Hineinzoomen erscheinen. Ist eine Phase gewählt, treten Objekte anderer Phasen zurück, statt zu verschwinden.
 
 ## Layout
 
-- **Desktop:** Topbar (links Zurück + Planname + Speicherstatus, Mitte Modi Planen/Feld/Briefing, rechts Live, Undo/Redo, Suche ⌘K, Darstellung), Werkzeugschiene links, Kartenkontrollen rechts, Kontextleiste unten Mitte, Panel rechts (Details, Ebenen, Teams, Phasen, Karten, Teilen, Live, Einstellungen, Protokoll).
-- **Telefon:** Modi als volle Zeile unter dem Titel, Werkzeug-Dock unten (fünf Werkzeuge + Mehr + Panels), Panels als ziehbares Bottom-Sheet mit drei Rastpunkten. Querformat kompakt (nur Icons).
+- **Desktop:** Topbar (links Zurück + Planname + Speicherstatus, Mitte Modi Planen/Feld/Briefing, rechts Live, Undo/Redo, Suche ⌘K, Darstellung), Werkzeugschiene links, Phasenstreifen, Kontextleiste unten Mitte, beschriftete Panel-Leiste rechts (Details, Ebenen, Teams, Phasen, Karten, Teilen, Live, Einstellungen, Protokoll).
+- **Telefon:** Modi als volle Zeile unter dem Titel, Werkzeug-Dock unten (fünf Werkzeuge + Mehr + Panels), Panels als ziehbares Bottom-Sheet mit drei Rastpunkten. Undo, Redo und Suche bleiben sichtbar. Wischen verschiebt die Karte; nur Ausgewähltes oder lang Gedrücktes lässt sich ziehen. Querformat: alle Werkzeuge in zwei Spalten, ein Knopf für die Panels.
 - **Feld:** Werkzeuge verschwinden, grosse GPS-, Kompass- und Navigationsanzeige, Zielstatus mit einem Tipp.
 - **Briefing:** Phasenleiste unten mit Vor/Zurück, temporärer Stift, Präsentation leiten/folgen.
 
@@ -31,7 +39,7 @@ Rotlicht färbt Oberfläche und – abschaltbar – die Karte über einen SVG-Fa
 
 ## Kartenebenen
 
-Grundkarte → Bildkarten → MGRS-Gitter → Zonen (18 % Füllung, Schraffur für Safe/Gefahr, Kreuzschraffur für Sperrzonen) → Pfade → Routen (mit Pfeilen, Abschnittspeilung) → Zeichnungen → Markierungen → Beschriftungen → GPS → Entwurf → Bearbeitungsgriffe. Symbole werden zur Laufzeit auf Canvas gezeichnet (NATO-ähnliche Rahmen: Rechteck eigene, Raute Feind). Beschriftungen nutzen lokal ausgelieferte Noto-Sans-Glyphen – offline, ohne Fontserver.
+Grundkarte (Flächen → Relief und Höhenlinien → Wege, Gebäude) → Bildkarten → MGRS-Gitter → Zonen (18 % Füllung, Schraffur für Safe/Gefahr, Kreuzschraffur für Sperrzonen) → Pfade → Routen (mit Pfeilen, Abschnittspeilung) → Zeichnungen → Markierungen → Beschriftungen → GPS → Entwurf → Bearbeitungsgriffe. Symbole werden zur Laufzeit auf Canvas gezeichnet (NATO-ähnliche Rahmen: Rechteck eigene, Raute Feind). Beschriftungen nutzen lokal ausgelieferte Noto-Sans-Glyphen – offline, ohne Fontserver.
 
 ## Zugänglichkeit
 
