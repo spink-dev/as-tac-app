@@ -6,7 +6,9 @@ COPY . .
 # Optional live collaboration; only public values (URL + publishable key) are ever built in.
 ARG VITE_SUPABASE_URL=""
 ARG VITE_SUPABASE_PUBLISHABLE_KEY=""
-ENV VITE_SUPABASE_URL=$VITE_SUPABASE_URL VITE_SUPABASE_PUBLISHABLE_KEY=$VITE_SUPABASE_PUBLISHABLE_KEY
+# Optional: Cloudflare Turnstile site key (public), if the Supabase project asks for a captcha.
+ARG VITE_TURNSTILE_SITE_KEY=""
+ENV VITE_SUPABASE_URL=$VITE_SUPABASE_URL VITE_SUPABASE_PUBLISHABLE_KEY=$VITE_SUPABASE_PUBLISHABLE_KEY VITE_TURNSTILE_SITE_KEY=$VITE_TURNSTILE_SITE_KEY
 # Shown as the build in the app (the build context has no .git): --build-arg BUILD_COMMIT=$(git rev-parse --short HEAD)
 ARG BUILD_COMMIT=""
 ENV BUILD_COMMIT=$BUILD_COMMIT
