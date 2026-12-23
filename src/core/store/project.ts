@@ -3,12 +3,13 @@ import { create } from 'zustand';
 import type { Project } from '../model/schema';
 import { nowIso } from '../model/factory';
 import { applyOps, diffProjects, entityOf, HISTORY_COLLECTIONS, ORDER_ID, type EntityOp } from './diff';
-import { validateChange } from '../model/validate';
+import { validateChange, validEntity } from '../model/validate';
+import { merge3 } from '../live/merge';
 
 /**
  * Undo history is stored as entity operations, not array-index patches. That keeps it
- * correct while live peers insert or delete entities, and undo never overwrites an
- * object somebody else changed since (those ops are skipped).
+ * correct while live peers insert or delete entities, and undo never overwrites a
+ * field somebody else changed since: only what is still as this step left it goes back.
  */
 export interface HistoryEntry {
     label: string;
@@ -16,6 +17,14 @@ export interface HistoryEntry {
     inverse: EntityOp[];
     at: number;
     key?: string;
+}
+
+/** What an undo or redo really did (objects, not fields; a partly restored object counts in both). */
+export interface HistoryStep {
+    label: string;
+    direction: 'undo' | 'redo';
+    applied: number;
+    skipped: number;
 }
 
 export type ChangeSource = 'local' | 'remote' | 'undo' | 'redo' | 'load';
@@ -35,10 +44,12 @@ interface ProjectState {
     future: HistoryEntry[];
     readOnly: false | 'viewer' | 'copy';
     revision: number;
+    lastStep: HistoryStep | null;
     load: (project: Project, readOnly?: ProjectState['readOnly']) => void;
     close: () => void;
     setReadOnly: (value: ProjectState['readOnly']) => void;
     mutate: (label: string, recipe: (draft: Draft<Project>) => void, options?: MutateOptions) => boolean;
+    /** The step's label, or `null` when nothing was changed (none left, or a peer changed all of it: see `lastStep`). */
     undo: () => string | null;
     redo: () => string | null;
 }
@@ -128,19 +139,55 @@ function sameRelativeOrder(expected: string[], current: string[]): boolean {
     return a.length === b.length && a.every((id, i) => id === b[i]);
 }
 
-/** Keep only ops whose entity still has the value this history step left behind. */
-function applicable(project: Project, ops: EntityOp[], expectedState: EntityOp[]): EntityOp[] {
-    return ops.filter((op) => {
+/** One op per entity: a merged history step (typing) holds many, the last one is the state it leads to. */
+function finalOps(ops: EntityOp[]): EntityOp[] {
+    const last = new Map<string, number>();
+    ops.forEach((op, i) => last.set(`${op.collection}:${op.entityId}`, i));
+    return ops.filter((op, i) => last.get(`${op.collection}:${op.entityId}`) === i);
+}
+
+/**
+ * What of a history step can still be done. An entity as this step left it is restored; in one that
+ * a peer changed since, only the fields the peer did not touch are; anything else is skipped.
+ */
+function applicable(project: Project, ops: EntityOp[], expectedState: EntityOp[]): { ops: EntityOp[]; applied: number; skipped: number } {
+    const out: EntityOp[] = [];
+    let applied = 0;
+    let skipped = 0;
+    let orders = 0;
+    for (const op of finalOps(ops)) {
         const expected = lastOpFor(expectedState, op);
-        if (!expected) {
-            return true;
-        }
         const current = entityOf(project, op);
         if (op.entityId === ORDER_ID) {
-            return sameRelativeOrder(expected.data as string[], current as string[]);
+            // An order only accompanies most steps; it is reported when the step was nothing else.
+            if (!expected || sameRelativeOrder(expected.data as string[], current as string[])) {
+                out.push(op);
+            } else {
+                orders += 1;
+            }
+            continue;
         }
-        return expected.data === null ? current === undefined : equal(current, expected.data);
-    });
+        if (!expected || (expected.data === null ? current === undefined : equal(current, expected.data))) {
+            out.push(op);
+            applied += 1;
+            continue;
+        }
+        const { merged, clashes } = current === undefined || op.data === null || expected.data === null
+            ? { merged: current, clashes: [null] }
+            : merge3(expected.data, op.data, current, { collection: op.collection });
+        const usable = merged !== undefined && !equal(merged, current) && validEntity(op.collection, merged);
+        if (usable) {
+            out.push({ ...op, data: merged });
+            applied += 1;
+        }
+        if (!usable || clashes.length > 0) {
+            skipped += 1;
+        }
+    }
+    if (applied === 0) {
+        return skipped > 0 ? { ops: [], applied, skipped } : { ops: out, applied: out.length, skipped: orders };
+    }
+    return { ops: out, applied, skipped };
 }
 
 function step(project: Project, ops: EntityOp[]): Project {
@@ -150,12 +197,23 @@ function step(project: Project, ops: EntityOp[]): Project {
     });
 }
 
+const stepListeners = new Set<(step: HistoryStep) => void>();
+
+/** Fires after every undo and redo, also when it changed nothing (a peer's edits were in the way). */
+export function onHistoryStep(listener: (step: HistoryStep) => void): () => void {
+    stepListeners.add(listener);
+    return () => {
+        stepListeners.delete(listener);
+    };
+}
+
 export const useProject = create<ProjectState>((set, get) => ({
     project: null,
     past: [],
     future: [],
     readOnly: false,
     revision: 0,
+    lastStep: null,
     load(project, readOnly = false) {
         const prev = get().project;
         set({ project, past: [], future: [], readOnly, revision: get().revision + 1 });
@@ -219,13 +277,16 @@ export const useProject = create<ProjectState>((set, get) => ({
         if (!project || !entry || readOnly || frozen) {
             return null;
         }
-        const ops = applicable(project, entry.inverse, entry.forward);
+        const { ops, applied, skipped } = applicable(project, entry.inverse, entry.forward);
         const next = ops.length > 0 ? step(project, ops) : project;
-        set({ project: next, past: past.slice(0, -1), future: [entry, ...future], revision: get().revision + 1 });
+        const lastStep: HistoryStep = { label: entry.label, direction: 'undo', applied, skipped };
+        // Nothing undone means nothing to redo either.
+        set({ project: next, past: past.slice(0, -1), future: applied > 0 ? [entry, ...future] : future, revision: get().revision + 1, lastStep });
         if (next !== project) {
             emit(project, next, 'undo');
         }
-        return entry.label;
+        stepListeners.forEach((listener) => listener(lastStep));
+        return applied > 0 ? entry.label : null;
     },
     redo() {
         const { project, past, future, readOnly } = get();
@@ -233,13 +294,15 @@ export const useProject = create<ProjectState>((set, get) => ({
         if (!project || !entry || readOnly || frozen) {
             return null;
         }
-        const ops = applicable(project, entry.forward, entry.inverse);
+        const { ops, applied, skipped } = applicable(project, entry.forward, entry.inverse);
         const next = ops.length > 0 ? step(project, ops) : project;
-        set({ project: next, past: [...past, entry], future: future.slice(1), revision: get().revision + 1 });
+        const lastStep: HistoryStep = { label: entry.label, direction: 'redo', applied, skipped };
+        set({ project: next, past: applied > 0 ? [...past, entry] : past, future: future.slice(1), revision: get().revision + 1, lastStep });
         if (next !== project) {
             emit(project, next, 'redo');
         }
-        return entry.label;
+        stepListeners.forEach((listener) => listener(lastStep));
+        return applied > 0 ? entry.label : null;
     },
 }));
 

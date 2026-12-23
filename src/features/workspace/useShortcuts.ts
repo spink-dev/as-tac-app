@@ -1,12 +1,14 @@
 import { useEffect } from 'react';
-import { useUi, type ToolId } from '../../core/store/ui';
+import { setSnap, useUi, type ToolId } from '../../core/store/ui';
 import { useProject } from '../../core/store/project';
 import { usePrefs } from '../../core/store/prefs';
 import { bindingFor, eventCombo, SHORTCUTS } from '../../core/shortcuts/registry';
-import { applySubtype, armTool, cycleAppearance, cycleStreamer, deleteSelection, duplicateSelection, nudgeSelection, toggleLockSelection } from '../../core/actions';
-import { cancelDraft, finishDraft, removeLastDraftPoint } from '../../map/interaction';
+import { applySubtype, armTool, copySelection, cutSelection, cycleAppearance, cycleStreamer, deleteSelection, duplicateSelection, nudgeSelection, pasteAt, selectAll, toggleLockSelection } from '../../core/actions';
+import { cancelDraft, enterOnMap, mapCenter, markKeyboardInput, removeLastDraftPoint } from '../../map/interaction';
 import { cancelAlign } from '../../map/align';
 import { mapRef } from '../../map/MapView';
+import { prefersReducedMotion } from '../../ui/components';
+import { focusMap } from './focus';
 import { setMode } from './modes';
 import { showDialog } from '../../core/store/dialogs';
 import { stepPhase } from '../briefing/briefing';
@@ -30,6 +32,22 @@ function onControl(target: EventTarget | null): boolean {
 function inPanel(target: EventTarget | null): boolean {
     const element = target as HTMLElement | null;
     return Boolean(element?.closest?.('.panel, [role="tablist"], [role="tabpanel"], [role="dialog"], .palette'));
+}
+
+/** The map, or nothing at all: keys that move the map must not surprise someone using a control. */
+function onMap(target: EventTarget | null): boolean {
+    return target === document.body || Boolean((target as HTMLElement | null)?.closest?.('.map'));
+}
+
+/** Marked text or a panel: copy, cut and "select all" belong to the browser there. */
+function textInUse(target: EventTarget | null): boolean {
+    return inPanel(target) || Boolean(window.getSelection()?.toString());
+}
+
+/** Mouse: where the cursor is, if that is still on screen. Otherwise the crosshair. */
+function pasteTarget() {
+    const { cursor, input } = useUi.getState();
+    return input === 'mouse' && cursor && mapRef.current?.getBounds().contains(cursor) ? cursor : mapCenter();
 }
 
 /** Global keyboard handling for the workspace. Keys come from the registry only. */
@@ -82,11 +100,38 @@ export function useShortcuts() {
                     return;
                 }
             }
+            if (event.key.startsWith('Arrow') && !event.metaKey && !event.ctrlKey && !event.altKey && ui.mode !== 'briefing' && onMap(event.target)
+                && (ui.selection.length === 0 || ui.draft || ui.mode !== 'plan')) {
+                const step = event.shiftKey ? 240 : 80;
+                const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
+                const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
+                markKeyboardInput();
+                mapRef.current?.panBy([dx, dy], { duration: prefersReducedMotion() || event.repeat ? 0 : 120 });
+                event.preventDefault();
+                return;
+            }
             const action = SHORTCUTS.find((s) => bindingFor(s.id, overrides) === combo);
             if (!action) {
                 return;
             }
-            if (action.id === 'edit.finish' && (onControl(event.target) || !ui.draft)) {
+            if (action.id === 'edit.finish') {
+                if (!onControl(event.target) && !inPanel(event.target) && ui.mode === 'plan' && enterOnMap(event.shiftKey)) {
+                    event.preventDefault();
+                }
+                return;
+            }
+            if (['edit.copy', 'edit.cut', 'edit.paste', 'edit.selectAll'].includes(action.id)) {
+                if (ui.mode !== 'plan' || textInUse(event.target)) {
+                    return;
+                }
+                const target = pasteTarget();
+                const handled = action.id === 'edit.copy' ? copySelection() : action.id === 'edit.cut' ? cutSelection() : action.id === 'edit.paste' ? Boolean(target && pasteAt(target)) : true;
+                if (action.id === 'edit.selectAll') {
+                    selectAll();
+                }
+                if (handled) {
+                    event.preventDefault();
+                }
                 return;
             }
             if (action.id.startsWith('briefing.') && ui.mode !== 'briefing') {
@@ -98,6 +143,10 @@ export function useShortcuts() {
             if (action.id.startsWith('tool.') || action.id === 'unit.pick') {
                 const armed = action.id === 'unit.pick' || armTool(action.id.slice(5) as ToolId);
                 layer = armed ? SUBTYPE_LAYERS[action.id] ?? null : null;
+                if (armed && action.id !== 'unit.pick') {
+                    // Enter and the arrows now belong to the map, not to the button used last.
+                    focusMap();
+                }
                 if (layer) {
                     layerTimer = window.setTimeout(() => {
                         layer = null;
@@ -136,8 +185,16 @@ export function useShortcuts() {
                 case 'edit.lock':
                     toggleLockSelection();
                     break;
-                case 'edit.finish':
-                    finishDraft(event.shiftKey);
+                case 'edit.snap':
+                    setSnap(!ui.snap);
+                    ui.toast(ui.snap ? t('ws.snapOff') : t('ws.snapOn'));
+                    break;
+                case 'view.zoomIn':
+                case 'view.zoomInAlt':
+                    mapRef.current?.zoomIn({ duration: prefersReducedMotion() ? 0 : 200 });
+                    break;
+                case 'view.zoomOut':
+                    mapRef.current?.zoomOut({ duration: prefersReducedMotion() ? 0 : 200 });
                     break;
                 case 'edit.cancel':
                     if (!cancelDraft() && !cancelAlign()) {
@@ -148,7 +205,7 @@ export function useShortcuts() {
                         } else if (ui.tool !== 'select') {
                             ui.setTool('select');
                         } else if (ui.selection.length > 0) {
-                            ui.set({ selection: [] });
+                            ui.set({ selection: [], multi: false });
                         } else {
                             ui.openPanel(null);
                         }

@@ -10,7 +10,7 @@ try {
 const out = process.argv[2] ?? 'tests/e2e/screenshots';
 const base = process.env.BASE_URL ?? 'http://localhost:4000';
 const browser = await playwright.chromium.launch();
-const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'de-CH' });
+const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'de-CH', timezoneId: 'Europe/Berlin' });
 await context.addInitScript(() => localStorage.setItem('as-tac.appearance', 'day'));
 const page = await context.newPage();
 const errors = [];
@@ -22,7 +22,7 @@ const fail = (message) => {
 };
 await page.goto(base);
 await page.getByTestId('new-plan').click();
-await page.locator('input.input').first().fill('Werkzeugtest');
+await page.locator('dialog[open] input.input:not([type=search])').first().fill('Werkzeugtest');
 await page.getByTestId('create-plan').click();
 await page.waitForSelector('.maplibregl-canvas');
 await page.waitForTimeout(1500);

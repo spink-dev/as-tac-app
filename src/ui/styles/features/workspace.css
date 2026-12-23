@@ -1,0 +1,498 @@
+/*
+ * Loaded after app.css. Colours only through the tokens in tokens.css.
+ * --top-h, --dock-h and --stack-h are measured heights (features/workspace/layout.ts): neighbours keep
+ * clear of the bars at any text size. --attr-bottom and --attr-right are where the map credits sit.
+ */
+
+/* ---------- Marks on the map ---------- */
+.map {
+    -webkit-touch-callout: none;
+}
+
+.map:has(.maplibregl-canvas:focus-visible)::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 2px solid var(--accent);
+    pointer-events: none;
+}
+
+.mapmarks {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-hud);
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.selectbox {
+    position: absolute;
+    border: 1.5px solid var(--accent);
+    background: color-mix(in oklab, var(--accent) 14%, transparent);
+}
+
+.snapcue {
+    position: absolute;
+    left: 0;
+    top: 0;
+}
+
+.snapcue::before {
+    content: '';
+    position: absolute;
+    width: 22px;
+    height: 22px;
+    margin: -11px 0 0 -11px;
+    border: 2.5px solid var(--accent);
+    border-radius: 50%;
+    box-shadow: 0 0 0 1.5px var(--hud), inset 0 0 0 1.5px var(--hud);
+}
+
+.snapcue[data-kind='corner']::before {
+    border-radius: 0;
+}
+
+.snapcue[data-kind='path']::before {
+    border-radius: 0;
+    rotate: 45deg;
+}
+
+.snapcue__label {
+    position: absolute;
+    left: 18px;
+    top: -30px;
+    padding: 1px 6px;
+    border: 1px solid var(--hud-line);
+    border-radius: var(--r-sm);
+    background: var(--hud);
+    color: var(--ink);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+/* ---------- Top bar ---------- */
+.topbar__save {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ---------- Tool rail ---------- */
+.rail__sep {
+    height: 1px;
+    margin: 2px 6px;
+    background: var(--line);
+}
+
+/* ---------- Panel rail ---------- */
+.hud-right {
+    top: calc(var(--safe-top) + max(72px, var(--top-h, 0px) + 2 * var(--sp-2)));
+}
+
+@media (pointer: coarse) {
+    .hud__sep.only-fine {
+        display: none;
+    }
+}
+
+.panelrail {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 2px;
+}
+
+.panelrail__btn {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    min-width: 72px;
+    min-height: 42px;
+    padding: 3px 4px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    line-height: 1.2;
+    transition: background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.panelrail__btn:hover {
+    background: var(--surface-2);
+    color: var(--ink);
+}
+
+.panelrail__btn[aria-pressed='true'] {
+    background: var(--accent-weak);
+    color: var(--accent);
+}
+
+.panelrail__btn .tab__badge {
+    position: absolute;
+    top: 2px;
+    right: 14px;
+}
+
+@media (pointer: coarse) {
+    .panelrail__btn {
+        min-height: 48px;
+    }
+}
+
+/* Laptops with little height: two columns instead of a rail that runs out of the screen. */
+@media (min-width: 761px) and (max-height: 780px) {
+    .panelrail {
+        display: grid;
+        grid-template-columns: repeat(2, auto);
+    }
+}
+
+/* ---------- Bars at the bottom ---------- */
+.hintrow {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+    max-width: 100%;
+}
+
+.ws-bottom > .hintrow,
+.hintbar {
+    pointer-events: none;
+}
+
+.hintrow > .pillbtn {
+    pointer-events: auto;
+}
+
+.pillbtn {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: var(--tap);
+    padding: 0 var(--sp-3);
+    border-radius: var(--r-pill);
+    color: var(--ink);
+    font-size: var(--fs-sm);
+    font-weight: 650;
+}
+
+.pillbtn[aria-pressed='true'] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-ink);
+}
+
+.selchip {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    padding: 3px 3px 3px 12px;
+    animation: menu-in var(--dur-2) var(--ease-out);
+}
+
+.selchip > .dot,
+.selchip > button {
+    flex: none;
+}
+
+.selchip__name {
+    min-width: 3em;
+    padding: 0 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 650;
+}
+
+.selchip__team {
+    flex: 0 1 auto;
+    min-width: 0;
+    padding-left: 0;
+}
+
+.selchip__team select {
+    width: 100%;
+    max-width: 9em;
+}
+
+.draftbar {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px;
+    max-width: 100%;
+}
+
+.draftbar .btn {
+    margin-left: 0;
+}
+
+.draftbar__info {
+    gap: var(--sp-3);
+    min-height: 28px;
+    white-space: nowrap;
+}
+
+.draftbar__info strong {
+    color: var(--ink);
+}
+
+.draftbar__info .is-live {
+    color: var(--accent);
+}
+
+.draftbar__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 4px;
+}
+
+@media (pointer: coarse) {
+    .draftbar .btn,
+    .selchip .ctx-chip,
+    .selchip select,
+    .ctxbar .ctx-chip,
+    .ctxbar select {
+        min-height: 48px;
+    }
+
+    .ctxbar .swatch {
+        width: 40px;
+        height: 40px;
+        margin: 4px;
+    }
+}
+
+/* A message must not swallow a tap meant for the map; only its buttons take one. */
+.toast {
+    pointer-events: none;
+}
+
+.toast .btn {
+    pointer-events: auto;
+}
+
+.toasts {
+    pointer-events: none;
+    bottom: calc(var(--safe-bottom) + max(96px, var(--dock-h, 0px) + var(--stack-h, 0px) + 48px));
+}
+
+.ws {
+    --attr-bottom: calc(var(--safe-bottom) + 2px);
+    --attr-right: calc(var(--safe-right) + 4px);
+}
+
+.attribution {
+    right: var(--attr-right);
+    bottom: var(--attr-bottom);
+}
+
+.ws .terrain-credit {
+    right: var(--attr-right);
+}
+
+.readout__height {
+    color: var(--ink-2);
+    white-space: nowrap;
+}
+
+/* The readout and the centred bars share the bottom edge only where both fit side by side. */
+@media (min-width: 761px) and (max-width: 1280px) and (min-height: 521px) {
+    .ws-bottom {
+        bottom: calc(var(--safe-bottom) + 68px);
+        max-width: calc(100vw - 2 * var(--sp-2));
+    }
+}
+
+@media (min-width: 761px) and (max-width: 1640px) and (min-height: 521px) {
+    .ws:has(.panel.is-open) .ws-bottom {
+        bottom: calc(var(--safe-bottom) + 68px);
+        max-width: calc(100vw - 396px - 2 * var(--sp-2));
+    }
+}
+
+/* Next to an open side panel: the map credits stay visible, messages stay above the bars. */
+@media (min-width: 761px) {
+    .ws:has(.panel.is-open) {
+        --attr-right: calc(var(--safe-right) + 396px);
+    }
+
+    :root:has(.ws .panel.is-open) .toasts {
+        translate: -190px 0;
+    }
+}
+
+@media (min-width: 761px) and (min-height: 521px) {
+    .toasts {
+        bottom: calc(var(--safe-bottom) + max(96px, var(--stack-h, 0px) + 84px));
+    }
+}
+
+/* ---------- Phone ---------- */
+@media (max-width: 760px) {
+    /* Counted in the bar's own text size: at large text the label moves under its icon. */
+    .topbar__modes {
+        container: modes / inline-size;
+        font-size: 1rem;
+    }
+
+    @container modes (max-width: 17em) {
+        .mode-btn {
+            flex-direction: column;
+            gap: 0;
+            min-width: 0;
+            padding: 4px 2px;
+        }
+
+        .mode-btn__label {
+            font-size: min(var(--fs-sm), 6cqi);
+        }
+    }
+
+    .hud-right {
+        top: calc(var(--safe-top) + var(--top-h, 112px) + 2 * var(--sp-2));
+    }
+
+    /* Under the mode bar no hint or tool bar can ever cover the coordinates. */
+    .readout {
+        top: calc(var(--safe-top) + var(--top-h, 112px) + 2 * var(--sp-2));
+        bottom: auto;
+        max-width: calc(100vw - 80px);
+        gap: var(--sp-2);
+        padding: 4px var(--sp-2);
+        font-size: var(--fs-xs);
+    }
+
+    .ws {
+        --attr-right: calc(var(--safe-right) + var(--sp-2));
+        --attr-bottom: calc(var(--safe-bottom) + var(--sp-2) + var(--dock-h, 0px) + 3px);
+    }
+
+    .ws[data-sheet='peek'] {
+        --attr-bottom: calc(34dvh + 3px);
+    }
+
+    .ws[data-sheet='half'] {
+        --attr-bottom: calc(60dvh + 3px);
+    }
+
+    /* Above an open sheet the map controls take the right edge. */
+    .ws:is([data-sheet='peek'], [data-sheet='half']) {
+        --attr-right: calc(var(--safe-right) + 72px);
+    }
+
+    /* One line only: left of the OpenStreetMap credit. */
+    .ws .terrain-credit {
+        right: calc(var(--attr-right) + 102px);
+        max-width: calc(100vw - var(--attr-right) - 110px);
+    }
+
+    /* Messages in the field appear below the coordinates, not on them. */
+    body:has(.fieldpanel) .toasts {
+        top: calc(var(--safe-top) + var(--top-h, 112px) + 4 * var(--sp-2) + 48px);
+    }
+
+    .ws-bottom {
+        bottom: calc(var(--safe-bottom) + var(--sp-2) + var(--dock-h, 0px) + 22px);
+        width: calc(100vw - 2 * var(--sp-2));
+    }
+
+    .hintbar--quiet {
+        display: none;
+    }
+
+    .draftbar__info {
+        flex-basis: 100%;
+        justify-content: center;
+    }
+}
+
+/* The smallest phones: every action stays on one line and on screen. */
+@media (max-width: 350px) {
+    .draftbar__actions .placehere__label {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+}
+
+@media (max-width: 760px) and (max-height: 700px) {
+    .hud-right > .hud--stack:has([data-testid='undo']) {
+        flex-direction: row;
+    }
+}
+
+/* ---------- Phone in landscape ---------- */
+@media (min-width: 761px) and (max-height: 520px) {
+    .rail {
+        top: calc(var(--safe-top) + var(--top-h, 52px) + 2 * var(--sp-2));
+        display: grid;
+        grid-template-columns: repeat(2, auto);
+    }
+
+    .rail__sep {
+        display: none;
+    }
+
+    .ws .terrain-credit {
+        right: calc(var(--attr-right) + 102px);
+        bottom: var(--attr-bottom);
+        max-width: 50vw;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .hud-right {
+        top: calc(var(--safe-top) + var(--top-h, 52px) + 2 * var(--sp-2));
+    }
+
+    .readout {
+        left: calc(var(--safe-left) + 124px);
+        top: calc(var(--safe-top) + var(--top-h, 52px) + 2 * var(--sp-2));
+        bottom: auto;
+        font-size: var(--fs-xs);
+    }
+
+    .ws-bottom {
+        left: calc(var(--safe-left) + 124px);
+        right: calc(var(--safe-right) + 72px);
+        bottom: calc(var(--safe-bottom) + 18px);
+        width: auto;
+        max-width: none;
+        transform: none;
+        gap: 4px;
+    }
+
+    .ws:not([data-mode='plan']) :is(.ws-bottom, .readout) {
+        left: calc(var(--safe-left) + var(--sp-2));
+    }
+
+    .ws:has(.panel.is-open) .ws-bottom {
+        right: calc(var(--safe-right) + 460px);
+        transform: none;
+    }
+
+    .hintbar--quiet {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .selchip,
+    .draftbar {
+        animation: none;
+    }
+}

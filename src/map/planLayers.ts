@@ -2,16 +2,25 @@ import type { GeoJSONSource, LayerSpecification, Map as MlMap } from 'maplibre-g
 import { EMPTY_FC, FONT } from './basemap';
 import type { Palette } from './palette';
 import type { PlanCollections } from './planFeatures';
+import { ANCHOR_OFFSET } from './icons';
 
-export const PLAN_SOURCES = ['plan-zones', 'plan-lines', 'plan-points', 'plan-labels', 'plan-ink', 'grid', 'tracks', 'gps', 'nav', 'draft', 'edit'] as const;
+export const PLAN_SOURCES = ['plan-zones', 'plan-lines', 'plan-points', 'plan-places', 'plan-labels', 'plan-ink', 'grid', 'tracks', 'gps', 'nav', 'draft', 'edit'] as const;
 export type PlanSource = typeof PLAN_SOURCES[number];
 
 /** Layers that can be picked by tapping. Order: topmost first. */
-export const HIT_LAYERS = ['plan-markers', 'plan-text', 'plan-line-hit', 'plan-zone-line-hit', 'plan-zone-fill'];
+export const HIT_LAYERS = [
+    'plan-markers', 'plan-marker-labels-key', 'plan-marker-labels', 'plan-text', 'plan-poi', 'plan-poi-labels', 'plan-poi-numbers',
+    'plan-line-hit', 'plan-zone-line-hit', 'plan-zone-fill',
+];
+/** Layers a press may grab and drag. Zone fills are never grabbed: a press inside an AO must pan the map. */
+export const DRAG_LAYERS = HIT_LAYERS.filter((id) => id !== 'plan-zone-fill');
 export const INK_LAYER = 'plan-ink';
 export const FIRST_PLAN_LAYER = 'grid-line';
 
-const op = ['coalesce', ['get', 'op'], 1];
+/** Layer and ghost opacity, times the briefing's fade between phases (feature state, see phaseFade). */
+const op = ['*', ['coalesce', ['get', 'op'], 1], ['coalesce', ['feature-state', 'fade'], 1]];
+/** Fingers need larger handles; the touch area around them is larger still (interaction.ts). */
+const COARSE = typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches);
 const isSel = ['==', ['get', 'sel'], 1];
 
 function layers(p: Palette): LayerSpecification[] {
@@ -22,6 +31,33 @@ function layers(p: Palette): LayerSpecification[] {
         id, type: 'line', source: 'plan-lines', filter: ['==', ['get', 'dash'], dash] as never,
         layout: { 'line-cap': dash === 'solid' ? 'round' : 'butt', 'line-join': 'round' },
         paint: { 'line-color': ['get', 'color'] as never, 'line-width': lineWidth as never, 'line-opacity': op as never, ...(dasharray ? { 'line-dasharray': dasharray } : {}) },
+    });
+    const isMarker = ['==', ['get', 'role'], 'marker'];
+    const anchorOffset = ['match', ['get', 'anchor'],
+        'hq', ['literal', ANCHOR_OFFSET.hq], 'flag', ['literal', ANCHOR_OFFSET.flag], 'pin', ['literal', ANCHOR_OFFSET.pin], ['literal', ANCHOR_OFFSET.center]] as never;
+    // Close up every label shows, even if two touch: whoever zooms in sees everything.
+    const allowClose = ['step', ['zoom'], false, 18, true] as never;
+    /**
+     * Label of a symbol, in a layer of its own: a label without room leaves its symbol standing.
+     * Placement runs from the topmost layer down, so the layer order is the order of importance.
+     */
+    // Lower goes first: by importance, then the shorter name, which leaves its neighbour more room.
+    const labelOrder = ['-', ['/', ['length', ['get', 'text']], 1000], ['get', 'rank']];
+    const label = (id: string, source: PlanSource, filter: unknown, layout: Record<string, unknown> = {}, zoom: { minzoom?: number } = {}): LayerSpecification => ({
+        id, type: 'symbol', source, ...zoom, filter: ['all', filter, ['!=', ['get', 'text'], '']] as never,
+        layout: {
+            'text-field': ['get', 'text'], 'text-font': FONT, 'text-size': ['get', 'size'], 'text-max-width': 10, 'text-padding': 2, 'text-justify': 'auto',
+            'text-variable-anchor': ['top', 'left', 'right', 'bottom', 'top-left', 'top-right', 'bottom-left', 'bottom-right'], 'text-radial-offset': ['get', 'gap'], 'text-allow-overlap': allowClose, ...layout,
+        } as never,
+        paint: { 'text-color': source === 'plan-places' ? p.poi : p.label, 'text-halo-color': p.labelHalo, 'text-halo-width': 1.6, 'text-opacity': op as never },
+    });
+    const zoneLabel = (id: string, key: 0 | 1): LayerSpecification => ({
+        id, type: 'symbol', source: 'plan-labels', filter: ['all', ['==', ['get', 'role'], 'zone'], ['==', ['get', 'key'], key]] as never,
+        layout: {
+            'text-field': ['get', 'text'] as never, 'text-font': FONT, 'text-size': ['get', 'size'] as never, 'text-padding': 3, 'text-max-width': 12, 'text-justify': 'auto',
+            'text-variable-anchor': ['bottom', 'top', 'bottom-left', 'bottom-right', 'left', 'right'], 'text-radial-offset': 0.35, 'text-allow-overlap': key === 1 ? true : allowClose,
+        },
+        paint: { 'text-color': p.label, 'text-halo-color': p.labelHalo, 'text-halo-width': 1.8, 'text-opacity': op as never },
     });
     return [
         {
@@ -35,7 +71,7 @@ function layers(p: Palette): LayerSpecification[] {
         },
         {
             id: 'plan-zone-fill', type: 'fill', source: 'plan-zones',
-            paint: { 'fill-color': ['get', 'color'] as never, 'fill-opacity': ['*', ['get', 'fillOp'], op, ['case', ['==', ['get', 'pattern'], ''], 1, 0.35]] as never },
+            paint: { 'fill-color': ['get', 'color'] as never, 'fill-opacity': ['*', ['get', 'fillOp'], op as never, ['case', ['==', ['get', 'pattern'], ''], 1, 0.35]] as never },
         },
         {
             id: 'plan-zone-pattern', type: 'fill', source: 'plan-zones', filter: ['!=', ['get', 'pattern'], ''] as never,
@@ -82,7 +118,7 @@ function layers(p: Palette): LayerSpecification[] {
         },
         {
             id: 'plan-ink', type: 'line', source: 'plan-ink', layout: { 'line-cap': 'round', 'line-join': 'round' },
-            paint: { 'line-color': ['get', 'color'] as never, 'line-width': ['get', 'width'] as never, 'line-opacity': ['coalesce', ['get', 'op'], 0.95] as never },
+            paint: { 'line-color': ['get', 'color'] as never, 'line-width': ['get', 'width'] as never, 'line-opacity': op as never },
         },
         {
             id: 'plan-heads', type: 'symbol', source: 'plan-points', filter: ['==', ['get', 'role'], 'head'] as never,
@@ -92,20 +128,39 @@ function layers(p: Palette): LayerSpecification[] {
             },
             paint: { 'icon-opacity': op as never },
         },
+        // Buildings: at the bottom, so nothing tactical is ever covered. The mark never disappears; it is
+        // a quiet dot from afar and grows into a square, plain numbers later than names.
+        label('plan-poi-numbers', 'plan-places', ['==', ['get', 'num'], 1], { 'text-padding': 1 }, { minzoom: 15.5 }),
+        label('plan-poi-labels', 'plan-places', ['==', ['get', 'num'], 0], {}, { minzoom: 14 }),
         {
-            id: 'plan-point-sel', type: 'circle', source: 'plan-points', filter: ['all', isSel, ['!=', ['get', 'role'], 'head']] as never,
-            paint: { 'circle-radius': 24, 'circle-color': p.selection, 'circle-opacity': 0.22, 'circle-stroke-color': p.selection, 'circle-stroke-width': 2 },
-        },
-        {
-            id: 'plan-markers', type: 'symbol', source: 'plan-points', filter: ['==', ['get', 'role'], 'marker'] as never,
+            id: 'plan-poi', type: 'symbol', source: 'plan-places',
             layout: {
-                'icon-image': ['get', 'icon'] as never, 'icon-rotate': ['get', 'rot'] as never, 'icon-allow-overlap': true, 'icon-ignore-placement': false,
-                'text-field': ['get', 'text'] as never, 'text-font': FONT, 'text-size': ['get', 'size'] as never, 'text-anchor': 'top', 'text-offset': [0, 1.35],
-                'text-optional': true, 'text-max-width': 10, 'text-padding': 2,
-                'symbol-sort-key': ['-', 0, ['get', 'sel']] as never,
+                'icon-image': ['get', 'icon'] as never, 'icon-rotate': ['get', 'rot'] as never, 'icon-allow-overlap': true, 'icon-padding': 0,
+                'icon-size': ['interpolate', ['linear'], ['zoom'],
+                    13, 0.4, 15.2, ['case', ['==', ['get', 'num'], 1], 0.5, 0.6], 15.8, ['case', ['==', ['get', 'num'], 1], 0.55, 1],
+                    16.8, ['case', ['==', ['get', 'num'], 1], 0.6, 1], 17.2, 1] as never,
             },
-            paint: { 'text-color': p.label, 'text-halo-color': p.labelHalo, 'text-halo-width': 1.6, 'icon-opacity': op as never, 'text-opacity': op as never },
+            paint: { 'icon-opacity': op as never },
         },
+        {
+            id: 'plan-boundary-labels', type: 'symbol', source: 'plan-labels', filter: ['==', ['get', 'role'], 'boundary'] as never,
+            layout: {
+                'symbol-placement': 'line', 'symbol-spacing': 1100, 'text-field': ['get', 'text'] as never, 'text-font': FONT, 'text-size': ['get', 'size'] as never,
+                'text-max-angle': 30, 'text-padding': 6, 'text-letter-spacing': 0.06,
+            },
+            paint: { 'text-color': p.label, 'text-halo-color': p.labelHalo, 'text-halo-width': 2, 'text-opacity': op as never },
+        },
+        {
+            id: 'plan-labels', type: 'symbol', source: 'plan-labels', filter: ['in', ['get', 'role'], ['literal', ['route', 'leg', 'placed']]] as never,
+            layout: {
+                'text-field': ['get', 'text'] as never, 'text-font': FONT, 'text-size': ['get', 'size'] as never, 'text-padding': 3, 'text-max-width': 12,
+                'text-allow-overlap': allowClose,
+                'symbol-sort-key': ['match', ['get', 'role'], 'placed', 0, 'route', 1, 2] as never,
+                'text-offset': ['match', ['get', 'role'], 'route', ['literal', [0, -1.4]], 'leg', ['literal', [0, 1.2]], ['literal', [0, 0]]] as never,
+            },
+            paint: { 'text-color': p.label, 'text-halo-color': p.labelHalo, 'text-halo-width': 1.8, 'text-opacity': op as never },
+        },
+        zoneLabel('plan-zone-labels', 0),
         {
             id: 'plan-text', type: 'symbol', source: 'plan-points', filter: ['==', ['get', 'role'], 'text'] as never,
             layout: {
@@ -116,14 +171,25 @@ function layers(p: Palette): LayerSpecification[] {
                 'text-halo-color': p.labelHalo, 'text-halo-width': 2, 'text-opacity': op as never,
             },
         },
+        label('plan-marker-labels', 'plan-points', ['all', isMarker, ['!=', ['get', 'key'], 1]], { 'symbol-sort-key': labelOrder }),
+        zoneLabel('plan-zone-labels-key', 1),
+        label('plan-marker-labels-key', 'plan-points', ['all', isMarker, ['==', ['get', 'key'], 1]], { 'symbol-sort-key': labelOrder, 'text-allow-overlap': true }),
         {
-            id: 'plan-labels', type: 'symbol', source: 'plan-labels',
+            id: 'plan-point-sel', type: 'symbol', source: 'plan-points', filter: ['all', isSel, ['!=', ['get', 'role'], 'head']] as never,
             layout: {
-                'text-field': ['get', 'text'] as never, 'text-font': FONT, 'text-size': ['get', 'size'] as never, 'text-padding': 3, 'text-max-width': 12,
-                'symbol-sort-key': ['case', ['==', ['get', 'role'], 'zone'], 0, ['==', ['get', 'role'], 'route'], 1, 2] as never,
-                'text-offset': ['match', ['get', 'role'], 'route', ['literal', [0, -1.4]], 'leg', ['literal', [0, 1.2]], ['literal', [0, 0]]] as never,
+                'icon-image': `ring|${p.selection}`, 'icon-offset': anchorOffset, 'icon-rotate': ['get', 'rot'] as never,
+                'icon-allow-overlap': true, 'icon-ignore-placement': true,
             },
-            paint: { 'text-color': p.label, 'text-halo-color': p.labelHalo, 'text-halo-width': 1.8, 'text-opacity': op as never },
+        },
+        {
+            id: 'plan-markers', type: 'symbol', source: 'plan-points', filter: isMarker as never,
+            layout: {
+                'icon-image': ['get', 'icon'] as never, 'icon-rotate': ['get', 'rot'] as never, 'icon-offset': anchorOffset, 'icon-padding': 0,
+                'icon-allow-overlap': true, 'icon-ignore-placement': false,
+                // Overlapping symbols: the higher key is drawn on top (the opposite of label priority).
+                'symbol-sort-key': ['get', 'rank'] as never,
+            },
+            paint: { 'icon-opacity': op as never },
         },
         {
             id: 'nav-line', type: 'line', source: 'nav', layout: { 'line-cap': 'round' },
@@ -132,10 +198,6 @@ function layers(p: Palette): LayerSpecification[] {
         {
             id: 'gps-accuracy', type: 'fill', source: 'gps', filter: ['==', ['get', 'role'], 'accuracy'] as never,
             paint: { 'fill-color': p.gps, 'fill-opacity': ['case', ['==', ['get', 'stale'], 1], 0.06, 0.14] as never, 'fill-outline-color': p.gps },
-        },
-        {
-            id: 'gps-heading', type: 'symbol', source: 'gps', filter: ['==', ['get', 'role'], 'heading'] as never,
-            layout: { 'icon-image': 'head|' + p.gps, 'icon-rotate': ['get', 'rot'] as never, 'icon-rotation-alignment': 'map', 'icon-offset': [10, 0], 'icon-allow-overlap': true, 'icon-size': 1.1 },
         },
         {
             id: 'gps-dot', type: 'circle', source: 'gps', filter: ['==', ['get', 'role'], 'dot'] as never,
@@ -169,7 +231,7 @@ function layers(p: Palette): LayerSpecification[] {
         {
             id: 'edit-handles', type: 'circle', source: 'edit', filter: ['==', ['geometry-type'], 'Point'] as never,
             paint: {
-                'circle-radius': ['match', ['get', 'role'], 'mid', 5, 'move', 9, 'corner', 9, 7] as never,
+                'circle-radius': (COARSE ? ['match', ['get', 'role'], 'mid', 8, 'move', 13, 'corner', 13, 11] : ['match', ['get', 'role'], 'mid', 5, 'move', 9, 'corner', 9, 7]) as never,
                 'circle-color': ['match', ['get', 'role'], 'mid', p.handleLine, 'move', p.handleLine, p.handle] as never,
                 'circle-opacity': ['match', ['get', 'role'], 'mid', 0.6, 1] as never,
                 'circle-stroke-color': ['match', ['get', 'role'], 'move', p.handle, p.handleLine] as never,
@@ -179,10 +241,26 @@ function layers(p: Palette): LayerSpecification[] {
     ];
 }
 
+/** What is being dragged has sources of its own, so the whole plan is not parsed again on every move. */
+const DRAG_PREFIX = 'drag-';
+const isPlanData = (source: string) => source.startsWith('plan-');
+
+const sourceFor = (source: PlanSource) => ({
+    type: 'geojson' as const, data: EMPTY_FC, tolerance: source === 'plan-ink' ? 0.2 : 0.3, ...(isPlanData(source) ? { promoteId: 'id' } : {}),
+});
+
+/** Each plan layer with its twin for dragged objects right above it: they keep their place in the order. */
+function layersWithDrag(p: Palette): LayerSpecification[] {
+    return layers(p).flatMap((layer) => {
+        const source = (layer as { source?: string }).source ?? '';
+        return isPlanData(source) ? [layer, { ...layer, id: `${DRAG_PREFIX}${layer.id}`, source: `${DRAG_PREFIX}${source}` } as LayerSpecification] : [layer];
+    });
+}
+
 export function addPlanLayers(map: MlMap, p: Palette) {
     for (const source of PLAN_SOURCES) {
         if (!map.getSource(source)) {
-            map.addSource(source, { type: 'geojson', data: EMPTY_FC, tolerance: source === 'plan-ink' ? 0.2 : 0.3 });
+            map.addSource(source, sourceFor(source));
         }
     }
     for (const layer of layers(p)) {
@@ -192,8 +270,27 @@ export function addPlanLayers(map: MlMap, p: Palette) {
     }
 }
 
+/** The layers for dragged objects. Added once the plan is up, so they do not slow down opening it. */
+export function addDragLayers(map: MlMap, p: Palette) {
+    for (const source of PLAN_SOURCES.filter(isPlanData)) {
+        if (!map.getSource(`${DRAG_PREFIX}${source}`)) {
+            map.addSource(`${DRAG_PREFIX}${source}`, sourceFor(source));
+        }
+    }
+    const all = layersWithDrag(p);
+    all.forEach((layer, k) => {
+        if (!map.getLayer(layer.id)) {
+            map.addLayer(layer, all.slice(k + 1).find((next) => map.getLayer(next.id))?.id);
+        }
+    });
+}
+
+export function hasDragLayers(map: MlMap): boolean {
+    return Boolean(map.getSource(`${DRAG_PREFIX}plan-points`));
+}
+
 export function applyPlanPalette(map: MlMap, p: Palette) {
-    for (const layer of layers(p)) {
+    for (const layer of layersWithDrag(p)) {
         if (!map.getLayer(layer.id)) {
             continue;
         }
@@ -202,20 +299,89 @@ export function applyPlanPalette(map: MlMap, p: Palette) {
             map.setPaintProperty(layer.id, key as never, value as never);
         }
         const layout = (layer as { layout?: Record<string, unknown> }).layout ?? {};
-        if ('icon-image' in layout && layer.id === 'gps-heading') {
+        if (typeof layout['icon-image'] === 'string') {
             map.setLayoutProperty(layer.id, 'icon-image', layout['icon-image'] as never);
         }
     }
 }
 
+const sent = new WeakMap<GeoJSONSource, GeoJSON.FeatureCollection | GeoJSON.Feature>();
+
 export function setSourceData(map: MlMap, source: PlanSource | 'osm', data: GeoJSON.FeatureCollection | GeoJSON.Feature) {
-    (map.getSource(source) as GeoJSONSource | undefined)?.setData(data);
+    const target = map.getSource(source) as GeoJSONSource | undefined;
+    if (!target) {
+        return;
+    }
+    const before = sent.get(target);
+    sent.set(target, data);
+    // A new object with the same content (mostly: still nothing) need not be parsed again.
+    if (before && before !== data && 'features' in before && 'features' in data && sameFeatures(before, data)) {
+        return;
+    }
+    target.setData(data);
 }
 
-export function setPlanData(map: MlMap, collections: PlanCollections) {
-    setSourceData(map, 'plan-zones', collections.zones);
-    setSourceData(map, 'plan-lines', collections.lines);
-    setSourceData(map, 'plan-points', collections.points);
-    setSourceData(map, 'plan-labels', collections.labels);
-    setSourceData(map, 'plan-ink', collections.ink);
+const PLAN_DATA = { zones: 'plan-zones', lines: 'plan-lines', points: 'plan-points', places: 'plan-places', labels: 'plan-labels', ink: 'plan-ink' } as const satisfies Record<keyof PlanCollections, PlanSource>;
+export const PLAN_KEYS = Object.keys(PLAN_DATA) as (keyof PlanCollections)[];
+export const planSource = (key: keyof PlanCollections): PlanSource => PLAN_DATA[key];
+
+function sameValue(a: unknown, b: unknown): boolean {
+    if (a === b) {
+        return true;
+    }
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, i) => sameValue(value, b[i]));
+}
+
+/** Whether two builds of a source would look the same. Unchanged geometry is mostly the same array. */
+export function sameFeatures(a: GeoJSON.FeatureCollection, b: GeoJSON.FeatureCollection): boolean {
+    return a.features.length === b.features.length && a.features.every((feature, i) => {
+        const other = b.features[i];
+        const props = feature.properties ?? {};
+        const otherProps = other.properties ?? {};
+        const keys = Object.keys(props);
+        return keys.length === Object.keys(otherProps).length && keys.every((key) => props[key] === otherProps[key])
+            && feature.geometry.type === other.geometry.type
+            && sameValue((feature.geometry as GeoJSON.Point).coordinates, (other.geometry as GeoJSON.Point).coordinates);
+    });
+}
+
+const shown = new WeakMap<MlMap, PlanCollections>();
+
+export function shownPlanData(map: MlMap): PlanCollections | undefined {
+    return shown.get(map);
+}
+
+/** Hand over the plan; only sources whose content changed are parsed again. Resolves once they are. */
+export async function setPlanData(map: MlMap, collections: PlanCollections): Promise<void> {
+    const before = shown.get(map);
+    shown.set(map, collections);
+    await Promise.all(PLAN_KEYS.filter((key) => !before || !sameFeatures(before[key], collections[key]))
+        .map((key) => (map.getSource(PLAN_DATA[key]) as GeoJSONSource | undefined)?.setData(collections[key])));
+}
+
+const dragged = new WeakMap<MlMap, PlanCollections>();
+
+/** Resolves once the plan as handed over is what the map draws (its tiles are cut after the data is parsed). */
+export async function planDrawn(map: MlMap, handedOver: Promise<void>): Promise<void> {
+    const until = performance.now() + 3000;
+    await Promise.race([handedOver, new Promise((resolve) => window.setTimeout(resolve, 3000))]);
+    while (performance.now() < until && map.getSource('plan-points') && !PLAN_KEYS.every((key) => map.isSourceLoaded(PLAN_DATA[key]))) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+}
+
+/** The objects being dragged, or `null` once they are back in the plan. */
+export function setDragData(map: MlMap, collections: PlanCollections | null) {
+    const before = dragged.get(map);
+    for (const key of PLAN_KEYS) {
+        const next = collections?.[key] ?? EMPTY_FC;
+        if (!sameFeatures(before?.[key] ?? EMPTY_FC, next)) {
+            (map.getSource(`${DRAG_PREFIX}${PLAN_DATA[key]}`) as GeoJSONSource | undefined)?.setData(next);
+        }
+    }
+    if (collections) {
+        dragged.set(map, collections);
+    } else {
+        dragged.delete(map);
+    }
 }

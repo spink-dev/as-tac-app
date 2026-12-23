@@ -87,6 +87,8 @@ Neuentwicklung; Code eigens geschrieben. Übernommen bzw. neu verwendet:
 | GSAP 3.15 | Sheet- und Zustandsanimationen | GreenSock Standard «no charge» Lizenz |
 | Lenis 1.3 | Sanftes Scrollen (nur Rad/Trackpad) | MIT |
 | Supabase JS | optionale Live-Zusammenarbeit | MIT |
+| `zxing-wasm` 3.1.9 mit der darin enthaltenen C++-Bibliothek ZXing-C++ | Lesen der bewegten QR-Codes in `src/features/relay`, lokal ausgeliefert, erst beim Start der Kamera geladen | MIT (Paket), Apache-2.0 (ZXing-C++) |
+| World Magnetic Model 2025 (NOAA/NCEI und British Geological Survey), Koeffizienten vom 2024-11-13 | Missweisung in `src/core/geo/wmm2025.ts`, gültig bis 2030 | gemeinfrei |
 
 ### KI-Schutz (anti-ai)
 
@@ -95,7 +97,7 @@ Neuentwicklung; Code eigens geschrieben. Übernommen bzw. neu verwendet:
 ### Mitgelieferte Felder (ab 1.0.0-alpha.3)
 
 - **Grundkarten:** OpenStreetMap-Daten © OpenStreetMap-Mitwirkende, ODbL 1.0, abgefragt am 2026-11-09 über `overpass.openstreetmap.fr` (Datenstand je Feld in `src/config/maps.json`, `dataTimestamp`), mit der App-eigenen Umwandlung (`toBasemap`, osmtogeojson) nach `public/maps/<land>/` geschrieben. Mahlwinkel unverändert aus 0.6.
-- **Lage der Felder:** in OSM als `sport=airsoft` erfasste Objekte (Katalogfeld `osm`), ergänzt um Felder, deren Lage öffentlich genannt ist: Bärenkopf / Fort de Château-Lambert (OSM `way/32543811`; Zufahrt, Parkplatz und Kaserne aus dem Forum france-airsoft.fr, Thema 214618), Ausbildungszentrum Riedikon und Steinbruch Steinmaur (OSM, Adressen aus milsim-events.ch und airsoft-gelaende.eu), Airsoft Park Tirol und Actionbase Rauchenwarth (OSM, Adressen aus portal-airsoft.de), Blackfield und RSA Harnekop (Koordinaten aus airsoft-gelaende.eu), The Green Mile (projekt-airsoft.de), Area-M (airsoft-koblenz.de). Übernommen sind nur Namen, Orte, Koordinaten und Website-Adressen – keine Logos, Kartenbilder oder Texte der Betreiber.
+- **Lage der Felder:** in OSM als `sport=airsoft` erfasste Objekte (Katalogfeld `osm`), ergänzt um Felder, deren Lage öffentlich genannt ist: Bärenkopf / Fort de Château-Lambert (OSM `way/32543811`; Zufahrt, Parkplatz und Kaserne aus dem Forum france-airsoft.fr, Thema 214618), Steinbruch Steinmaur (OSM, Adresse aus milsim-events.ch und airsoft-gelaende.eu), Airsoft Park Tirol und Actionbase Rauchenwarth (OSM, Adressen aus portal-airsoft.de), Blackfield und RSA Harnekop (Koordinaten aus airsoft-gelaende.eu), The Green Mile (projekt-airsoft.de), Area-M (airsoft-koblenz.de). Übernommen sind nur Namen, Orte, Koordinaten und Website-Adressen – keine Logos, Kartenbilder oder Texte der Betreiber.
 - Ein Feld im Katalog ist kein Hinweis auf Öffnungszeiten, Regeln oder Erlaubnis; massgeblich sind die Betreiber.
 
 ### Bekannte Eventkarten (nicht ausgeliefert)
@@ -105,5 +107,6 @@ Neuentwicklung; Code eigens geschrieben. Übernommen bzw. neu verwendet:
 ### Online-Dienste (nur auf ausdrücklichen Nutzerwunsch)
 
 - Overpass API (`overpass-api.de`, Ausweich: `overpass.private.coffee`, `overpass.openstreetmap.fr`) für Gebietsdownloads und die mitgelieferten Felder; OSM-Daten ODbL 1.0, Attribution in Karte und Paket.
+- Mapterhorn (`tiles.mapterhorn.com`, `download.mapterhorn.com`) für Höhendaten eines Gebiets, je Gebiet einmal auf Tippen geladen und danach offline verwendet. Mapterhorn fasst amtliche und freie Höhenmodelle zusammen; die App zeigt «© Mapterhorn» mit Verweis auf [mapterhorn.com/attribution](https://mapterhorn.com/attribution) und nennt die Herausgeber der geladenen Kacheln. Für Mahlwinkel: Landesamt für Vermessung und Geoinformation Sachsen-Anhalt (LVermGeo), DGM1, Datenlizenz Deutschland Namensnennung 2.0 (dl-de/by-2-0); ausserhalb davon Copernicus GLO-30. Vier Kacheln davon liegen als Testdaten unter `tests/fixtures/terrain/` und werden nicht mit der App ausgeliefert.
 - Nominatim (`nominatim.openstreetmap.org`) für die Ortssuche, gemäss Nutzungsrichtlinie nur auf Absenden, ≤ 1 Anfrage/s.
 - OSM-Standardkacheln (`tile.openstreetmap.org`) ausschliesslich als Orientierungshintergrund im Download-Dialog, ohne Vorabladen oder Offline-Speicherung.

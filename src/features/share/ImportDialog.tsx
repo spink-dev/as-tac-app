@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, FileUp, MapPin } from 'lucide-react';
 import { useT, t as translate } from '../../i18n';
-import { useDialogs } from '../../core/store/dialogs';
+import { showDialog, useDialogs } from '../../core/store/dialogs';
 import { Button, Dialog, Field } from '../../ui/components';
 import { readImportFile, storeImported, type ImportResult } from '../../core/files/astac';
 import type { TacMapPlacement } from '../../core/legacy/tacmap';
@@ -13,15 +13,26 @@ import { boundsSizeM } from '../../core/geo/geo';
 import { closeProject, openProject, useRoute } from '../../core/store/route';
 import { useProject } from '../../core/store/project';
 import { toast, useUi } from '../../core/store/ui';
-import { mapRef } from '../../map/MapView';
+import { mapRef } from '../../map/ref';
+import { isBackupFile, readBackup, type BackupContent } from '../../core/files/backup';
+import { isRelayFile } from '../../core/relay/file';
+import { imageType } from '../../core/storage/assets';
+import { BackupStep } from './BackupStep';
+import { BaseMapLine } from './BaseMap';
+import { GeoStep, PictureStep } from './ImportSteps';
+import { isGeoFile, readGeoFile, type GeoImport } from './geoFiles';
 
-export const IMPORT_ACCEPT = '.astac,.tacmap,.zip,.json,application/zip,application/json';
+/** `.txt`: some share sheets refuse `.astac`, so plans also travel as `<name>.astac.txt`. */
+export const IMPORT_ACCEPT = '.astac,.tacmap,.zip,.json,.gpx,.kml,.txt,text/plain,application/zip,application/json,image/png,image/jpeg,image/webp,image/gif';
 
 type Step =
     | { name: 'pick' }
     | { name: 'reading' }
     | { name: 'place'; resolve: (placement: TacMapPlacement) => void }
     | { name: 'done'; result: ImportResult }
+    | { name: 'image'; file: File }
+    | { name: 'geo'; file: File; content: GeoImport }
+    | { name: 'backup'; content: BackupContent }
     | { name: 'error'; reason: string };
 
 export interface ImportPayload {
@@ -36,11 +47,26 @@ export function importErrorText(error: unknown): string {
     if (code.startsWith('archive-too')) {
         return translate('import.errorTooLarge');
     }
+    if (code === 'geo-too-large') {
+        return translate('import.errorGeoSize');
+    }
+    if (code === 'geo-empty') {
+        return translate('import.errorGeoEmpty');
+    }
+    if (code === 'geo-invalid') {
+        return translate('import.errorGeo');
+    }
     if (code === 'area-too-large') {
         return translate('import.errorAreaTooLarge');
     }
     if (code === 'project-newer' || code === 'area-newer') {
         return translate('import.errorNewer');
+    }
+    if (code === 'link-invalid') {
+        return translate('import.errorLink');
+    }
+    if (code === 'link-template') {
+        return translate('store.linkTemplate');
     }
     if (code === 'format-unknown') {
         return translate('import.errorFormat');
@@ -49,6 +75,12 @@ export function importErrorText(error: unknown): string {
         return translate('import.errorDamaged');
     }
     return translate('import.errorInvalid');
+}
+
+/** The same for a plan link or QR code: whatever is wrong with it, it is the link, not a file. */
+export function linkErrorText(error: unknown): string {
+    const code = error instanceof Error ? error.message : '';
+    return code === 'project-newer' || code === 'link-template' ? importErrorText(error) : translate('import.errorLink');
 }
 
 function PlacementStep({ onPlace }: { onPlace: (placement: TacMapPlacement) => void }) {
@@ -80,7 +112,7 @@ function PlacementStep({ onPlace }: { onPlace: (placement: TacMapPlacement) => v
         <div className="stack">
             <p className="dialog__lead">{t('share.placeLead')}</p>
             <Field label={t('share.placeTitle')} htmlFor={selectId}>
-                <select id={selectId} className="select" autoFocus value={choice} onChange={(event) => setChoice(event.target.value)}>
+                <select id={selectId} className="select" data-autofocus value={choice} onChange={(event) => setChoice(event.target.value)}>
                     {map ? <option value="view">{t('share.placeHere')}</option> : null}
                     <AreaOptions installed={installed} />
                 </select>
@@ -117,6 +149,35 @@ export function ImportDialog() {
                 controller.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
                 setStep({ name: 'place', resolve });
             });
+            // By content, never by name: a picture or a GPX/KML file is no plan, but a start for one.
+            const picture = imageType(new Uint8Array(await file.slice(0, 64).arrayBuffer()));
+            if (picture) {
+                if (current()) {
+                    setStep({ name: 'image', file });
+                }
+                return;
+            }
+            if (await isBackupFile(file)) {
+                const content = await readBackup(file, controller.signal);
+                if (current()) {
+                    setStep({ name: 'backup', content });
+                }
+                return;
+            }
+            // A signed plan update sent as a file gets the same check as a scanned one.
+            if (await isRelayFile(file)) {
+                if (current()) {
+                    showDialog('qrReceive', { file });
+                }
+                return;
+            }
+            if (await isGeoFile(file)) {
+                const content = await readGeoFile(file);
+                if (current()) {
+                    setStep({ name: 'geo', file, content });
+                }
+                return;
+            }
             const result = await readImportFile(file, ask, controller.signal);
             if (current()) {
                 setStep({ name: 'done', result });
@@ -150,7 +211,7 @@ export function ImportDialog() {
         hide();
     };
 
-    const openImported = async (result: ImportResult) => {
+    const openImported = async (result: ImportResult, inField = false) => {
         if (result.kind !== 'project') {
             close();
             return;
@@ -166,9 +227,9 @@ export function ImportDialog() {
         try {
             const stored = await storeImported(result.project, t('import.copySuffix'));
             hide();
-            await openProject(stored.id);
+            await openProject(stored.id, false, inField ? { mode: 'field', tool: 'select', panel: null, sheet: 'closed' } : undefined);
             toast(t('share.imported', { name: stored.name }), { tone: 'ok' });
-            if (result.unaligned.length > 0 && useProject.getState().project?.images.some((image) => image.id === result.unaligned[0])) {
+            if (!inField && result.unaligned.length > 0 && useProject.getState().project?.images.some((image) => image.id === result.unaligned[0])) {
                 useUi.getState().set({ imageEditId: result.unaligned[0], tool: 'select' });
                 toast(t('maps.unaligned'));
             }
@@ -202,7 +263,7 @@ export function ImportDialog() {
                     >
                         <FileUp size={28} strokeWidth={1.6} aria-hidden />
                         <p>{t('share.importHint')}</p>
-                        <Button variant="primary" data-testid="import-pick" autoFocus onClick={async () => {
+                        <Button variant="primary" data-testid="import-pick" data-autofocus onClick={async () => {
                             // iOS greys out files whose extension it doesn't know: no filter there.
                             const file = await pickFile(isIos() ? '' : IMPORT_ACCEPT);
                             if (file) {
@@ -219,6 +280,12 @@ export function ImportDialog() {
                     setStep({ name: 'reading' });
                     step.resolve(placement);
                 }} />;
+            case 'image':
+                return <PictureStep file={step.file} onDone={close} onError={(reason) => setStep({ name: 'error', reason })} />;
+            case 'backup':
+                return <BackupStep content={step.content} onDone={close} onError={() => setStep({ name: 'error', reason: t('error.storage') })} />;
+            case 'geo':
+                return <GeoStep file={step.file} content={step.content} onDone={close} onError={(reason) => setStep({ name: 'error', reason })} />;
             case 'error':
                 return (
                     <div className="notice notice--danger" role="alert">
@@ -229,7 +296,7 @@ export function ImportDialog() {
                 const result = step.result;
                 if (result.kind === 'area') {
                     return (
-                        <div className="notice notice--ok" role="status"><CheckCircle2 size={18} /> {t('import.areaDone', { name: result.area.name })}</div>
+                        <div className="notice notice--ok" role="status" data-testid="import-area"><CheckCircle2 size={18} /> {t('import.areaDone', { name: result.area.name })}</div>
                     );
                 }
                 const p = result.project;
@@ -246,6 +313,7 @@ export function ImportDialog() {
                                 {result.area ? <li>{t('import.withArea', { name: result.area.name })}</li> : null}
                             </ul>
                         </div>
+                        <BaseMapLine areaId={p.areaId} />
                         {result.unaligned.length > 0 ? <p className="notice notice--warn">{t('import.needsAlign', { n: result.unaligned.length })}</p> : null}
                         {result.skipped > 0 ? <p className="notice notice--warn">{t('import.skipped', { n: result.skipped })}</p> : null}
                         {result.missingAssets > 0 ? <p className="notice notice--warn">{t('import.missingAssets', { n: result.missingAssets })}</p> : null}
@@ -256,19 +324,37 @@ export function ImportDialog() {
         }
     };
 
+    // Received plans are mostly looked at in the field; pictures still to be aligned need editing first.
+    // The dialog places the focus only on opening; each further step brings its own first control.
+    useEffect(() => {
+        if (open && step.name !== 'pick' && (document.activeElement === null || document.activeElement === document.body || document.activeElement.matches('dialog'))) {
+            document.querySelector<HTMLElement>('dialog[open] [data-autofocus]')?.focus();
+        }
+    }, [open, step.name]);
+
+    const toField = step.name === 'done' && step.result.kind === 'project' && step.result.unaligned.length === 0;
     const footer = step.name === 'done'
-        ? (
+        ? step.result.kind === 'project' ? (
             <>
-                <Button variant="ghost" onClick={close}>{t('common.cancel')}</Button>
-                <Button variant="primary" data-testid="import-open" autoFocus disabled={storing} onClick={() => void openImported(step.result)}>{step.result.kind === 'project' ? t('share.openCopy') : t('common.done')}</Button>
+                <div className="spacer" />
+                <Button variant={toField ? 'secondary' : 'primary'} data-testid="import-open" data-autofocus={toField ? undefined : ''} disabled={storing} onClick={() => void openImported(step.result)}>{t('import.edit')}</Button>
+                <Button variant={toField ? 'primary' : 'secondary'} data-testid="import-field" data-autofocus={toField ? '' : undefined} disabled={storing} onClick={() => void openImported(step.result, true)}>{t('import.viewInField')}</Button>
+            </>
+        ) : (
+            <>
+                <Button variant="ghost" onClick={close}>{t('common.done')}</Button>
+                <Button variant="primary" data-testid="import-plan-on-area" data-autofocus onClick={() => {
+                    const { area } = step.result as Extract<ImportResult, { kind: 'area' }>;
+                    showDialog('newPlan', { areaId: area.id });
+                }}>{t('import.planOnArea')}</Button>
             </>
         )
         : step.name === 'error'
-            ? <Button autoFocus onClick={() => setStep({ name: 'pick' })}>{t('common.retry')}</Button>
+            ? <Button data-autofocus onClick={() => setStep({ name: 'pick' })}>{t('common.retry')}</Button>
             : step.name === 'reading' ? <Button variant="ghost" onClick={close}>{t('common.cancel')}</Button> : undefined;
 
     return (
-        <Dialog open={open} onClose={close} title={t('share.importTitle')} footer={footer}>
+        <Dialog open={open} onClose={close} title={t(step.name === 'image' ? 'import.pictureTitle' : step.name === 'geo' ? 'import.geoTitle' : step.name === 'backup' ? 'backup.title' : 'share.importTitle')} footer={footer}>
             {body()}
         </Dialog>
     );

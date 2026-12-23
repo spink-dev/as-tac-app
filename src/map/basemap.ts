@@ -28,6 +28,16 @@ function landcoverColor(p: Palette): Expr {
     ];
 }
 
+/** Large land use (military, industrial, farmland) often lies over the woods inside it: natural cover draws last. */
+const landcoverOrder: Expr = [
+    'case',
+    ['any', ['==', tag('natural'), 'wood'], ['==', tag('landuse'), 'forest']], 4,
+    ['any', tagIn('natural', ['scrub', 'heath', 'tree_row']), tagIn('landuse', ['orchard', 'vineyard', 'plant_nursery'])], 3,
+    ['any', tagIn('natural', ['grassland', 'wetland']), tagIn('landuse', ['meadow', 'grass', 'village_green', 'recreation_ground', 'cemetery', 'allotments']), tagIn('leisure', ['park', 'pitch', 'garden', 'playground'])], 2,
+    tagIn('landuse', ['farmland', 'farmyard', 'animal_keeping', 'greenhouse_horticulture', 'residential']), 1,
+    0,
+];
+
 /** Base style. Plan, image and tool layers are added on top by the map controller. */
 export function baseStyle(p: Palette, glyphs: string): StyleSpecification {
     return {
@@ -47,7 +57,14 @@ export function basemapLayers(p: Palette): LayerSpecification[] {
         {
             id: 'landcover', type: 'fill', source: 'osm',
             filter: ['all', isPolygon, ['!', ['has', 'building']], ['!', water]] as never,
+            layout: { 'fill-sort-key': landcoverOrder as never },
             paint: { 'fill-color': landcoverColor(p) as never, 'fill-antialias': false },
+        },
+        {
+            id: 'wood-edge', type: 'line', source: 'osm', minzoom: 14,
+            filter: ['all', isPolygon, ['any', ['==', tag('natural'), 'wood'], ['==', tag('landuse'), 'forest']]] as never,
+            layout: { 'line-join': 'round' },
+            paint: { 'line-color': p.woodEdge, 'line-width': ['interpolate', ['linear'], ['zoom'], 14, 0.6, 18, 1.6], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 14, 0.4, 15, 0.9] },
         },
         { id: 'water', type: 'fill', source: 'osm', filter: ['all', isPolygon, water] as never, paint: { 'fill-color': p.water } },
         {

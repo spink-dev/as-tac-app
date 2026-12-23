@@ -1,0 +1,273 @@
+/* Loaded after app.css. Colours only through the tokens in tokens.css. */
+
+/* online: people, public link, history and limits of a plan on the server */
+.online-member {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+}
+
+.online-member__actions {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--surface-2);
+}
+
+.online-confirm {
+    flex-direction: column;
+}
+
+.online-confirm p {
+    margin: 0;
+}
+
+.online-more summary {
+    display: flex;
+    align-items: center;
+    min-height: var(--ctl);
+    color: var(--ink-2);
+    font-size: var(--fs-sm);
+    cursor: pointer;
+}
+
+.online-meter {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    font-size: var(--fs-sm);
+}
+
+.online-meter__head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 var(--sp-3);
+}
+
+.online-meter__bar {
+    display: block;
+    height: 6px;
+    overflow: hidden;
+    border-radius: var(--r-pill);
+    background: var(--surface-2);
+}
+
+.online-meter__bar > span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transform-origin: left;
+    transition: transform var(--dur-3) var(--ease-out);
+}
+
+.online-meter__bar > .is-high {
+    background: var(--danger);
+}
+
+.online-link {
+    width: 100%;
+    font-size: var(--fs-sm);
+}
+
+.online-history {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.online-history__row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+}
+
+.online-history__row .btn {
+    flex: none;
+}
+
+.online-history__text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.online-history__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.online-captcha:not(:empty) {
+    position: fixed;
+    bottom: calc(var(--sp-4) + var(--safe-bottom));
+    left: 50%;
+    z-index: var(--z-toast);
+    transform: translateX(-50%);
+}
+
+@media (pointer: coarse) {
+    .online-more summary {
+        min-height: var(--tap);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .online-meter__bar > span {
+        transition: none;
+    }
+}
+
+/* ---- decisions about simultaneous edits, set-aside changes ---- */
+.live-dot {
+    flex: none;
+}
+
+.clash-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+}
+
+.clash {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    padding: var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
+    background: var(--surface);
+}
+
+.clash__head {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+}
+
+.clash__title {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-wrap: anywhere;
+}
+
+.clash__who,
+.clash__label,
+.clash__gap {
+    font-size: var(--fs-xs);
+    font-weight: 400;
+    color: var(--ink-2);
+}
+
+.clash__field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+}
+
+.clash__name {
+    font-size: var(--fs-sm);
+    font-weight: 650;
+}
+
+.clash__sides {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+    gap: var(--sp-2);
+}
+
+.clash__side {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    padding: var(--sp-2);
+    border-radius: var(--r-sm);
+    background: var(--surface-2);
+}
+
+.clash__side--now {
+    box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+.clash__value {
+    flex: 1;
+    max-height: 9em;
+    overflow-y: auto;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+}
+
+.clash__side .btn {
+    width: 100%;
+}
+
+.clash__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+}
+
+.clash-done summary {
+    min-height: 36px;
+    align-content: center;
+    color: var(--ink-2);
+    cursor: pointer;
+}
+
+.clash-done__row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+}
+
+.live-badge__clash {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 6px;
+    border-radius: var(--r-sm);
+    background: var(--warn-weak);
+    color: var(--warn);
+}
+
+.live-badge--clash {
+    background: var(--warn-weak);
+    color: var(--warn);
+}
+
+.person__doing {
+    display: block;
+    font-size: var(--fs-xs);
+    color: var(--ink-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.editing-hint {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0;
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
+}
+
+@media (pointer: coarse) {
+    .clash .btn,
+    .clash__actions .btn,
+    .clash-done .btn,
+    .clash-done summary {
+        min-height: 48px;
+    }
+}

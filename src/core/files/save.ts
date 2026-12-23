@@ -1,10 +1,30 @@
 /**
- * Hand a file to the user: the OS share sheet where files can be shared (AirDrop, Quick Share,
- * messengers), otherwise a regular download. Returns how it was delivered.
+ * Chrome's share sheet (Android and desktop) only takes file types from a fixed list and refuses
+ * everything else when it is too late to try again. `.astac` is not on it, `.txt` is: there the
+ * same bytes go out as `<name>.astac.txt`, which the import recognises by its content.
+ * List: components/browser_ui/webshare/android/…/ShareServiceImpl.java in Chromium.
  */
-export async function shareFile(blob: Blob, filename: string, title: string): Promise<'shared' | 'downloaded' | 'cancelled'> {
-    const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
-    if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+const CHROME_TYPES = /\.(avif|bmp|css|csv|flac|gif|html?|jpe?g|m4a|mp3|mp4|mpe?g|ogg|opus|pdf|png|svg|tiff?|txt|wav|webm|webp)$/i;
+
+export function shareable(file: File, userAgent: string = navigator.userAgent): File {
+    if (!/Chrom(e|ium)\//.test(userAgent) || (CHROME_TYPES.test(file.name) && !file.type.startsWith('application/x-'))) {
+        return file;
+    }
+    return new File([file], CHROME_TYPES.test(file.name) ? file.name : `${file.name}.txt`, { type: 'text/plain' });
+}
+
+/**
+ * Hand a file to the user: the OS share sheet where files can be shared (AirDrop, Quick Share,
+ * messengers), otherwise a regular download. `refused`: there is a share sheet, but it did not
+ * take the file, which was saved as a download instead; tell the user.
+ */
+export async function shareFile(blob: Blob, filename: string, title: string): Promise<'shared' | 'downloaded' | 'refused' | 'cancelled'> {
+    const file = shareable(new File([blob], filename, { type: blob.type || 'application/octet-stream' }));
+    if (typeof navigator.canShare !== 'function') {
+        saveFile(blob, filename);
+        return 'downloaded';
+    }
+    if (navigator.canShare({ files: [file] })) {
         try {
             await navigator.share({ files: [file], title });
             return 'shared';
@@ -12,10 +32,11 @@ export async function shareFile(blob: Blob, filename: string, title: string): Pr
             if (error instanceof DOMException && error.name === 'AbortError') {
                 return 'cancelled';
             }
+            console.warn('share sheet refused the file', error);
         }
     }
     saveFile(blob, filename);
-    return 'downloaded';
+    return 'refused';
 }
 
 export function saveFile(blob: Blob, filename: string): void {

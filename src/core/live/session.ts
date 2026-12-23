@@ -1,8 +1,8 @@
-import { db, kvGet, kvSet, type LiveLinkRow, type OutboxRow } from '../storage/db';
+import { db, kvGet, kvSet, type LiveLinkRow, type OutboxRow as StoredRow } from '../storage/db';
 import { getAsset, isRenderableImage, putVerifiedAsset, safeMime, sha256Hex } from '../storage/assets';
 import { mayAutoDownload } from '../net';
-import { flushNow, onProjectSaved, onSavedAsCopy, saveProject, savedAs } from '../storage/projects';
-import { mutate, onProjectChange, useProject } from '../store/project';
+import { flushNow, onProjectSaved, onSavedAsCopy, saveProject, savedAs, takeReplayedOps } from '../storage/projects';
+import { mutate, onHistoryStep, onProjectChange, useProject } from '../store/project';
 import { applyOps, diffProjects, entityOf, metaOf, ORDER_ID, type DiffCollection, type EntityOp } from '../store/diff';
 import { FORMAT_VERSION, SYNCED_COLLECTIONS, ProjectSchema, type Project, type SyncedCollection } from '../model/schema';
 import { migrateQueued, readFormat, tagFormat } from './format';
@@ -13,30 +13,38 @@ import { toast, useUi } from '../store/ui';
 import { t } from '../../i18n';
 import { checkForUpdate, onBeforeUpdate } from '../pwa';
 import { resetLive, useLive, type LiveRole, type Presence } from './state';
+import { classify, heldWait, troubleOf, type Trouble } from './errors';
+import { merge3, mergeEntity, mergeOrder, sameValue as same, type FieldClash } from './merge';
+import { keyOf, labelFor, toLocal, toRemote } from './ops';
+import { conflictRows, finishShelf, keepConflicts, keepShelf, noteConflicts, openKept, pendingRestores, saveShelfAsPlan, updateShelf, useKept, type Shelf, type ShelfReason } from './keep';
+import { setDropClashSink } from './drop';
+import { Homes, homesKey, noteJoined, storeHomes } from './homes';
+import { openView, VIEW_USER } from './viewLink';
 import { broadcastBriefing, setBriefingSender } from './briefingSync';
-import { currentCamera, mapRef, renderPlan } from '../../map/MapView';
+import { currentCamera, mapRef, renderPlan } from '../../map/ref';
 import { LoopbackBackend } from './loopback';
 import { SupabaseBackend, supabaseConfigured } from './supabase';
-import type { BriefingMessage, JoinInfo, LiveBackend, LiveTransport, PushOp, PushResult, RemoteCollection, RemoteEntity } from './types';
+import type { BriefingMessage, EditingMessage, JoinInfo, LiveBackend, LiveTransport, PushOp, PushResult, RemoteCollection, RemoteEntity, TransportHandlers } from './types';
 
 /**
  * Live sync engine. Local edits become entity operations in a persistent outbox, each carrying
  * the server version it was based on. The server applies an op only if that version is still
- * current; otherwise the newer server value comes back and the clash is shown to the user
- * (never silently overwritten). Remote changes are applied as `remote` mutations, so undo
+ * current; otherwise the newer server value comes back and is merged with mine field by field
+ * (merge.ts). Where both changed the same field, the server's value applies and mine is stored on
+ * this device (keep.ts) for the user to decide, before anything else happens to it: no edit is ever
+ * dropped without an entry. Remote changes are applied as `remote` mutations, so undo
  * history stays local and never reverts a partner's work. Own GPS is never part of any op.
  */
 
-export interface LiveConflict {
-    id: string;
-    collection: RemoteCollection;
-    entityId: string;
-    label: string;
-    mine: unknown | null;
-}
-
 const PRESENCE_COLORS = ['#e8402a', '#2f9fe0', '#3bb273', '#f2c230', '#b5487f', '#1f9aa6', '#d08a1e', '#7a4cc2'];
 const BATCH = 400;
+
+/** `senders`: every session (client id) that tried to send this change; a landed one carries one of them. */
+type OutboxRow = StoredRow & { senders?: string[] };
+
+/** After this many requests in a row that got nothing done, each next one waits. */
+const IDLE_ROUNDS = 10;
+const IDLE_PAUSE_MS = 500;
 /*
  * Weak mobile links: requests are small and resumable. Pushes start at 64 KB and grow while
  * they go through quickly; a timeout or drop shrinks them. Catch-up pulls come in pages whose
@@ -67,6 +75,12 @@ const deadline = (bytes: number) => 15000 + bytes * 2;
 /** A leader re-announces itself this often; silence for the timeout ends its leadership. */
 const LEADER_HEARTBEAT_MS = 5000;
 const LEADER_TIMEOUT_MS = 15000;
+/** The own role is asked again this often: a removed member gets no error from the server, only silence. */
+const ROLE_CHECK_MS = 60000;
+/** «Kim is editing»: at most one message in the first time, repeated after the second, forgotten after the third. */
+const EDITING_MS = 5000;
+const EDITING_REPEAT_MS = 15000;
+const EDITING_FORGET_MS = 30000;
 const broadcastNow = () => broadcastBriefing();
 
 export function backendFor(kind: 'supabase' | 'loopback'): LiveBackend {
@@ -77,34 +91,6 @@ export function preferredBackend(): 'supabase' | 'loopback' {
     return supabaseConfigured() ? 'supabase' : 'loopback';
 }
 
-const keyOf = (collection: string, entityId: string) => `${collection}:${entityId}`;
-
-function toRemote(op: EntityOp): Omit<PushOp, 'base'> {
-    if (op.collection === 'meta') {
-        return { collection: 'meta', entityId: 'meta', data: op.data };
-    }
-    if (op.entityId === ORDER_ID) {
-        return { collection: 'order', entityId: op.collection, data: op.data };
-    }
-    return { collection: op.collection as RemoteCollection, entityId: op.entityId, data: op.data };
-}
-
-function toLocal(entity: { collection: RemoteCollection; entityId: string; data: unknown | null }): EntityOp | null {
-    if (entity.collection === 'meta') {
-        return entity.data ? { collection: 'meta', entityId: 'meta', data: entity.data } : null;
-    }
-    if (entity.collection === 'order') {
-        const collection = entity.entityId as DiffCollection;
-        return (SYNCED_COLLECTIONS as readonly string[]).includes(collection) && Array.isArray(entity.data) ? { collection, entityId: ORDER_ID, data: entity.data } : null;
-    }
-    // The entity's own id must be the key it travels under (else duplicates would break the plan).
-    if (entity.data !== null && (!validEntity(entity.collection, entity.data) || (entity.data as { id?: unknown }).id !== entity.entityId)) {
-        console.warn('live: ignoring invalid entity', entity.collection, entity.entityId);
-        return null;
-    }
-    return { collection: entity.collection, entityId: entity.entityId, data: entity.data };
-}
-
 function colorFor(id: string): string {
     let hash = 0;
     for (const char of id) {
@@ -113,13 +99,10 @@ function colorFor(id: string): string {
     return PRESENCE_COLORS[Math.abs(hash) % PRESENCE_COLORS.length];
 }
 
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
 function displayName(): string {
     return usePrefs.getState().displayName.trim().slice(0, 40) || t('live.anonymous');
-}
-
-function labelFor(collection: RemoteCollection, data: unknown): string {
-    const value = data as { label?: string; name?: string; text?: string } | null;
-    return value?.label || value?.name || value?.text || t(`live.kind.${collection}`);
 }
 
 /** Initial publish: every entity of the plan, containers first, then the explicit orders. */
@@ -167,15 +150,9 @@ export function projectFromEntities(entities: RemoteEntity[], info: { name: stri
         console.warn('live: joined plan failed validation', parsed.error.issues.slice(0, 5));
         throw new Error('project-invalid');
     }
-    return parsed.data as Project;
-}
-
-/** Stable JSON comparison (key order independent) for telling a real clash from a lost ack. */
-function same(a: unknown, b: unknown): boolean {
-    const stable = (value: unknown) => JSON.stringify(value, (_key, v) => (v && typeof v === 'object' && !Array.isArray(v)
-        ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([x], [y]) => x.localeCompare(y)))
-        : v));
-    return a === b || stable(a ?? null) === stable(b ?? null);
+    const joined = parsed.data as Project;
+    noteJoined(joined, ops);
+    return joined;
 }
 
 /**
@@ -240,7 +217,7 @@ export async function pullAll(transport: LiveTransport, onProgress?: (count: num
             page = await withDeadline((inner) => transport.pull(since, { limit, signal: inner }), deadline(limit * bytesPerRow), signal);
         } catch (error) {
             const message = error instanceof Error ? error.message : '';
-            if (signal?.aborted || failures >= 6 || permanentError(error) || ['forbidden', 'unauthenticated'].includes(message)) {
+            if (signal?.aborted || failures >= 6 || !['network', 'busy'].includes(classify(error))) {
                 throw error;
             }
             failures += 1;
@@ -268,13 +245,8 @@ export async function pullAll(transport: LiveTransport, onProgress?: (count: num
     }
 }
 
-/** Errors that will fail again unchanged (constraint, validation, oversize) — unlike network trouble. */
-function permanentError(error: unknown): boolean {
-    const message = error instanceof Error ? error.message : String(error);
-    return /violates|constraint|invalid input|batch|limit|too large|payload|22\d\d\d|23\d\d\d/i.test(message);
-}
-
-const versionsKey = (projectId: string) => `live:v:${projectId}`;
+const resyncKey = (projectId: string) => `live:resync:${projectId}`;
+export const versionsKey = (projectId: string) => `live:v:${projectId}`;
 /** List orders kept across sessions: a catch-up may end between an order list and an object it places. */
 const ordersKey = (projectId: string) => `live:o:${projectId}`;
 type StoredOrders = { last: Record<string, string[]>; applied: Record<string, number> };
@@ -346,10 +318,50 @@ class Session {
     private persistChain: Promise<unknown> = Promise.resolve();
     private uploaded = new Set<string>();
     private stop: (() => void)[] = [];
-    private demoted = false;
+    private demoting = false;
+    /** The server takes no writes / no requests at all before these times (quota, paused, too many requests). */
+    private pushHold = 0;
+    private pullHold = 0;
+    private heldFailures = 0;
+    /** Changes the server refuses because the plan is full: left out until then. */
+    private heldRows = new Map<string, number>();
+    private roleAt = 0;
+    private roleCheck: Promise<void> | null = null;
+    /** Who last changed an object, as far as it was told. */
+    private authors = new Map<string, string>();
+    private editingSent = { at: 0, ids: '' };
+    private editingTimer = 0;
+    private keepWarned = false;
+    private fullResync = false;
+    /** Objects shown on another layer because theirs is not here. */
+    private readonly homes: Homes;
+    /** Requests in a row that got nothing done. */
+    private idleRounds = 0;
+    /** Newest partner version met while my own change of that object was still waiting. */
+    private passed = new Map<string, RemoteEntity>();
+    /** Partner changes that did not fit the plan here (one layer too many): tried again once something left. */
+    private unfit = new Map<string, RemoteEntity>();
+    /** The server is full: what makes room goes first. */
+    private deletionsFirst = false;
+    /** Latest time seen on this plan. The order of queue and plan must not depend on a clock set back. */
+    private latest = '';
 
-    constructor(readonly link: LiveLinkRow, readonly transport: LiveTransport) {
+    /** `opened`: the plan as it was when connecting began; edits made since then are not queued yet. */
+    constructor(readonly link: LiveLinkRow, readonly transport: LiveTransport, private readonly opened: Project | null = null) {
         this.lastSeq = link.lastSeq;
+        this.latest = opened?.updatedAt ?? '';
+        this.homes = new Homes(link.projectId, () => this.saveVersions());
+    }
+
+    /** Time of a queued change: never before any state of the plan it follows. */
+    private stamp(): string {
+        const plan = useProject.getState().project;
+        for (const time of [new Date().toISOString(), plan?.id === this.link.projectId ? plan.updatedAt : '']) {
+            if (time > this.latest) {
+                this.latest = time;
+            }
+        }
+        return this.latest;
     }
 
     get role(): LiveRole {
@@ -373,6 +385,8 @@ class Session {
         if (this.role === 'viewer') {
             useProject.getState().setReadOnly('viewer');
         }
+        this.fullResync = await kvGet<boolean>(resyncKey(this.link.projectId), false);
+        await openKept(this.link.projectId).catch((error) => console.warn('live: kept changes could not be read', error));
         const stored = await kvGet<Record<string, number>>(versionsKey(this.link.projectId), {});
         for (const [key, version] of Object.entries(stored)) {
             this.versions.set(key, version);
@@ -388,6 +402,8 @@ class Session {
                 this.appliedOrder.set(collection, seq);
             }
         }
+        await this.homes.open(useProject.getState().project);
+        this.stop.push(() => this.homes.close());
         for (const stored of (await db.liveOutbox.where('projectId').equals(this.link.projectId).toArray()).sort((a, b) => a.order - b.order)) {
             this.order = Math.max(this.order, stored.order);
             // Queued before an app update: bring it to this format (or hold it, if a newer app queued it).
@@ -411,9 +427,15 @@ class Session {
             }
             this.pending.set(keyOf(stored.collection, stored.entityId), result.row);
         }
+        if (this.role === 'viewer' && this.pending.size > 0) {
+            // Demoted while this device was away: these can never be sent.
+            await this.shelveQueue();
+        }
+        const replayed = this.role === 'viewer' ? [] : await takeReplayedOps(this.link.projectId).catch(() => []);
         if (this.closed) {
             return;
         }
+        this.recoverQueue(replayed);
         useLive.setState({ queued: this.pending.size });
         this.stop.push(onProjectChange((prev, next, source) => this.onLocal(prev, next, source)));
         // Queued changes that the stored plan already holds are no longer "only in this window".
@@ -459,7 +481,7 @@ class Session {
                     this.forget(row);
                     continue;
                 }
-                const restored = { ...row, data: saved === undefined ? null : wire(saved) };
+                const restored = { ...row, data: saved === undefined ? null : wire(this.homes.homeward(key, saved)) };
                 this.pending.set(key, restored);
                 this.persist(restored);
             }
@@ -503,6 +525,7 @@ class Session {
         // Back from the background (phone locked, app switched): the link may have died meanwhile.
         const onVisible = () => {
             if (!document.hidden) {
+                // Polling rested meanwhile.
                 void this.catchUp();
             }
         };
@@ -518,6 +541,26 @@ class Session {
         const onConnection = () => void this.ensureAssets();
         connection?.addEventListener?.('change', onConnection);
         this.stop.push(() => connection?.removeEventListener?.('change', onConnection));
+        this.stop.push(onHistoryStep((step) => {
+            if (step.skipped > 0) {
+                const key = step.direction === 'undo' ? (step.applied > 0 ? 'live.undoPartly' : 'live.undoNothing') : step.applied > 0 ? 'live.redoPartly' : 'live.redoNothing';
+                toast(t(key, { name: step.label }), { tone: 'warn' });
+            }
+        }));
+        setDropClashSink((clashes) => {
+            const rows = clashes.flatMap((c) => conflictRows({
+                projectId: this.link.projectId, collection: c.collection as RemoteCollection, entityId: c.entityId, clashes: c.clashes, mine: c.mine,
+                label: labelFor(c.collection as RemoteCollection, c.mine), by: this.authors.get(keyOf(c.collection, c.entityId)) ?? null, mark: uid('drop'),
+            }));
+            noteConflicts(rows);
+            this.announceConflicts(rows.length, rows[0]?.label);
+        });
+        this.stop.push(() => setDropClashSink(null));
+        this.stop.push(useUi.subscribe((state, prev) => {
+            if (state.selection !== prev.selection || state.mode !== prev.mode) {
+                this.announceEditing();
+            }
+        }));
         // HTTP does not wait for realtime: a blocked or slow websocket must not delay the data.
         void this.catchUp();
         void this.connect();
@@ -527,39 +570,47 @@ class Session {
         if (this.closed || this.subscribed) {
             return;
         }
+        const held = this.pullHold - Date.now();
+        if (held > 0) {
+            this.later(() => void this.connect(), held + 1000);
+            return;
+        }
+        const handlers: TransportHandlers = {
+            entity: (entity) => this.onRemote(entity),
+            presence: (people) => this.onPresence(people),
+            briefing: (message) => this.onBriefing(message),
+            chat: (message) => {
+                if (this.closed) {
+                    return;
+                }
+                const { chat, unread } = useLive.getState();
+                if (!chat.some((m) => m.id === message.id)) {
+                    const open = useUi.getState().panel === 'live' && useUi.getState().sheet !== 'closed';
+                    useLive.setState({ chat: [...chat.slice(-199), message], unread: open ? 0 : unread + 1 });
+                }
+            },
+            stale: () => {
+                // A change was announced without its content (too large for realtime): fetch it.
+                if (!this.closed) {
+                    this.later(() => void this.catchUp(), 300);
+                }
+            },
+            status: (online) => {
+                if (this.closed) {
+                    return;
+                }
+                this.realtime = online;
+                this.connectSettled = true;
+                this.showStatus();
+                // Back online: fetch what was missed. Dropped: keep fetching over HTTP.
+                void this.catchUp();
+            },
+            editing: (message) => this.onEditing(message),
+            members: () => void this.checkRole(),
+        };
         try {
             await Promise.race([
-                this.transport.subscribe({
-                    entity: (entity) => this.onRemote(entity),
-                    presence: (people) => this.onPresence(people),
-                    briefing: (message) => this.onBriefing(message),
-                    chat: (message) => {
-                        if (this.closed) {
-                            return;
-                        }
-                        const { chat, unread } = useLive.getState();
-                        if (!chat.some((m) => m.id === message.id)) {
-                            const open = useUi.getState().panel === 'live' && useUi.getState().sheet !== 'closed';
-                            useLive.setState({ chat: [...chat.slice(-199), message], unread: open ? 0 : unread + 1 });
-                        }
-                    },
-                    stale: () => {
-                        // A change was announced without its content (too large for realtime): fetch it.
-                        if (!this.closed) {
-                            this.later(() => void this.catchUp(), 300);
-                        }
-                    },
-                    status: (online) => {
-                        if (this.closed) {
-                            return;
-                        }
-                        this.realtime = online;
-                        this.connectSettled = true;
-                        this.showStatus();
-                        // Back online: fetch what was missed. Dropped: keep fetching over HTTP.
-                        void this.catchUp();
-                    },
-                }, { exclude: this.clientId }),
+                this.transport.subscribe(handlers, { exclude: this.clientId }),
                 new Promise((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 30000)),
             ]);
         } catch (error) {
@@ -581,6 +632,7 @@ class Session {
         }
         this.subscribed = true;
         this.track();
+        void this.checkRole();
         if (this.role !== 'viewer') {
             void this.transport.chatHistory().then((chat) => !this.closed && useLive.setState({ chat })).catch(() => undefined);
         }
@@ -684,11 +736,21 @@ class Session {
             this.pullAgain = true;
             return;
         }
+        if (this.pullHold > Date.now()) {
+            // The server said it takes nothing now: asking more often only makes it worse.
+            return;
+        }
         this.pulling = true;
         window.clearTimeout(this.pollTimer);
         this.timers.delete(this.pollTimer);
         let received = 0;
         try {
+            if (Date.now() - this.roleAt > ROLE_CHECK_MS) {
+                await this.checkRole();
+                if (this.closed) {
+                    return;
+                }
+            }
             do {
                 this.pullAgain = false;
                 // Everything up to my own latest write is known once a full pass is done:
@@ -722,6 +784,10 @@ class Session {
                         return;
                     }
                     this.httpOk = true;
+                    if (this.pullHold > 0) {
+                        this.pullHold = 0;
+                        this.clearTrouble();
+                    }
                     for (const entity of page) {
                         this.onRemote(entity);
                     }
@@ -756,24 +822,72 @@ class Session {
                 // Back off again only once something actually got through.
                 this.retry = 0;
             }
+            this.retryUnfit();
+            await this.restoreServerState();
             void this.ensureAssets();
             this.resumeUploads();
             if (!this.ownPicturesQueued) {
                 this.ownPicturesQueued = true;
                 this.queueOwnPictures();
             }
-            this.pollTimer = this.later(() => void this.catchUp(), this.realtime ? SAFETY_POLL_MS : POLL_MS);
+            this.schedulePoll(this.realtime ? SAFETY_POLL_MS : POLL_MS);
         } catch (error) {
             console.warn('live: catch-up failed', error);
             if (!this.closed) {
+                const kind = classify(error);
+                const trouble = troubleOf(kind);
                 this.httpOk = false;
                 useLive.setState({ receiving: null });
+                if (kind === 'forbidden') {
+                    void this.checkRole();
+                }
+                if (trouble) {
+                    this.pullHold = this.hold(trouble);
+                    this.retry = Math.max(this.retry, 1);
+                } else if (!document.hidden || this.pending.size > 0) {
+                    this.scheduleRetry(() => void this.catchUp());
+                }
                 this.showStatus();
-                this.scheduleRetry(() => void this.catchUp());
             }
         } finally {
             this.pulling = false;
         }
+    }
+
+    /** Nobody looks at a hidden page: polling rests until it is in front again (`onVisible`). */
+    private schedulePoll(ms: number) {
+        if (!document.hidden) {
+            this.pollTimer = this.later(() => {
+                if (!document.hidden) {
+                    void this.catchUp();
+                }
+            }, ms);
+        }
+    }
+
+    /** The server is there but takes nothing now: everything stays queued, the next try is far away. Returns when. */
+    private hold(trouble: Trouble): number {
+        this.heldFailures += 1;
+        const wait = heldWait(trouble, this.heldFailures);
+        useLive.setState({ trouble });
+        this.later(() => void this.catchUp(), wait + 500);
+        return Date.now() + wait;
+    }
+
+    private clearTrouble() {
+        if (this.pushHold === 0 && this.pullHold === 0 && this.heldRows.size === 0) {
+            this.heldFailures = 0;
+            useLive.setState({ trouble: null });
+        }
+    }
+
+    /** «Try now»: the user asked, so the long waits end. */
+    retryNow() {
+        this.pushHold = 0;
+        this.pullHold = 0;
+        this.heldRows.clear();
+        void this.catchUp();
+        void this.connect();
     }
 
     /**
@@ -790,13 +904,29 @@ class Session {
     }
 
     private onLocal(prev: Project | null, next: Project | null, source: string) {
+        if (prev?.id === this.link.projectId && prev.updatedAt > this.latest) {
+            this.latest = prev.updatedAt;
+        }
+        if (!this.closed && prev && next && source !== 'load' && next.id === this.link.projectId) {
+            this.homes.settle(prev, next);
+        }
         if (this.closed || !prev || !next || source === 'remote' || source === 'load' || next.id !== this.link.projectId || this.role === 'viewer'
             || savedAs(this.link.projectId) !== this.link.projectId) {
             return;
         }
         const ops = diffProjects(prev, next, SYNCED_COLLECTIONS);
         if (ops.length > 0) {
-            this.enqueue(ops.map((op) => ({ ...toRemote(op), prev: entityOf(prev, op) ?? null })));
+            this.enqueue(ops.map((op) => ({ ...toRemote(op), prev: entityOf(prev, op) ?? null })), source !== 'local');
+        }
+        if (this.homes.misplaced(next).length > 0) {
+            // Not within the change that is just being announced.
+            this.later(() => {
+                const plan = useProject.getState().project;
+                const ops = plan?.id === this.link.projectId ? this.homes.misplaced(plan) : [];
+                if (ops.length > 0) {
+                    this.applyRemote(ops.map((op) => ({ ...toRemote(op) })));
+                }
+            }, 0);
         }
     }
 
@@ -806,8 +936,15 @@ class Session {
     private lastSaved: Project | null = null;
 
     /** Synchronous: the pending map is always current; Dexie writes follow in order. */
-    enqueue(ops: (Omit<PushOp, 'base'> & { prev?: unknown | null })[]) {
-        const now = new Date().toISOString();
+    enqueue(ops: (Omit<PushOp, 'base'> & { prev?: unknown | null })[], undo = false) {
+        const gone = new Set(ops.filter((op) => op.collection === 'layers' && op.data === null).map((op) => op.entityId));
+        const now = this.stamp();
+        if (this.pushHold > Date.now() && useLive.getState().trouble === 'quota' && ops.some((op) => op.data === null)) {
+            // The server is full and the user makes room: that does not wait.
+            this.pushHold = 0;
+            this.deletionsFirst = true;
+        }
+        this.announceEditing(ops.filter((op) => op.collection !== 'order' && op.collection !== 'log').map((op) => op.entityId));
         for (const op of ops) {
             const key = keyOf(op.collection, op.entityId);
             this.touched.add(key);
@@ -816,19 +953,76 @@ class Session {
             }
             const existing = this.pending.get(key);
             // Repeated edits of one entity before sending collapse into one op with the original base.
-            const data = wire(op.data);
+            const prev = wire(this.homes.homeward(key, op.prev ?? null));
+            const data = wire(this.homes.outgoing(key, op.prev, op.data, undo, gone));
             const row: OutboxRow = existing
                 ? { ...existing, data, createdAt: now, formatVersion: FORMAT_VERSION }
                 : {
                     id: `${this.link.projectId}|${key}`, projectId: this.link.projectId, collection: op.collection, entityId: op.entityId,
-                    data, prev: wire(op.prev ?? null), base: this.versions.get(key) ?? 0, order: ++this.order, clientId: this.clientId, createdAt: now,
+                    data, prev, base: this.versions.get(key) ?? 0, order: ++this.order, clientId: this.clientId, createdAt: now,
                     formatVersion: FORMAT_VERSION,
                 };
+            this.heldRows.delete(key);
+            if (existing && data === null && row.base === 0 && row.prev === null && !row.unacked?.length) {
+                // Created and deleted again before anything of it left this device: nothing to send.
+                this.pending.delete(key);
+                this.forgetAfterSave(row);
+                continue;
+            }
             this.pending.set(key, row);
             this.persist(row);
         }
         useLive.setState({ queued: this.pending.size });
         this.scheduleFlush();
+    }
+
+    /**
+     * Before the first request: queue and plan must agree. An edit reaches the queue at once but the
+     * stored plan only half a second later; after a crash in between, the plan lacks it — and the
+     * next edit of that object would erase it for everyone. Also queues what was edited while this
+     * session was still starting, and what the storage layer brought back (`replayed`).
+     * The times compared here come from `stamp`, so they are in order whatever the clock did.
+     */
+    private recoverQueue(replayed: (EntityOp & { prev: unknown | null })[]) {
+        const plan = useProject.getState().project;
+        if (this.role === 'viewer' || plan?.id !== this.link.projectId) {
+            return;
+        }
+        const opened = this.opened?.id === plan.id ? this.opened : plan;
+        const early = diffProjects(opened, plan, SYNCED_COLLECTIONS).map((op) => ({ ...op, prev: entityOf(opened, op) ?? null }));
+        const back: { collection: RemoteCollection; entityId: string; data: unknown | null }[] = [];
+        for (const row of [...this.pending.values()].sort((a, b) => a.order - b.order)) {
+            // Stored after this row was queued: the plan has it already (and may be further on).
+            if (opened.updatedAt > row.createdAt) {
+                continue;
+            }
+            const collection = row.collection as RemoteCollection;
+            const at: EntityOp = collection === 'order'
+                ? { collection: row.entityId as DiffCollection, entityId: ORDER_ID, data: null }
+                : { collection: row.collection as EntityOp['collection'], entityId: row.entityId, data: null };
+            const before = entityOf(opened, at) ?? null;
+            const current = entityOf(plan, at) ?? null;
+            if (same(wire(this.homes.homeward(keyOf(collection, row.entityId), before)), row.data)) {
+                continue;
+            }
+            const data = same(before, current) || collection === 'order' ? row.data : merge3(before, row.data, current, { collection: at.collection }).merged ?? null;
+            if (data === null || toLocal({ collection, entityId: row.entityId, data })) {
+                back.push({ collection, entityId: row.entityId, data });
+            }
+        }
+        if (back.length > 0 && !this.applyRemote(back)) {
+            // One of them does not fit the plan: the others still go in.
+            back.forEach((item) => this.applyRemote([item]));
+        }
+        const now = useProject.getState().project ?? plan;
+        const isQueued = (op: EntityOp) => {
+            const { collection, entityId } = toRemote(op);
+            return this.pending.has(keyOf(collection, entityId));
+        };
+        const ops = [...replayed.filter((op) => !isQueued(op)), ...early];
+        if (ops.length > 0) {
+            this.enqueue(ops.map((op) => ({ ...toRemote({ collection: op.collection, entityId: op.entityId, data: entityOf(now, op) ?? null }), prev: op.prev })));
+        }
     }
 
     /** Coalesce bursts (typing, dragging) into one request. */
@@ -847,6 +1041,62 @@ class Session {
 
     private forget(row: OutboxRow) {
         this.persistChain = this.persistChain.then(() => db.liveOutbox.delete(row.id)).catch(() => undefined);
+    }
+
+    /** The partner's value replaced this change: it leaves the disk only once the plan with that value is stored. */
+    private forgetAfterSave(row: OutboxRow) {
+        this.persistChain = this.persistChain.then(() => flushNow()).then((stored) => (stored ? db.liveOutbox.delete(row.id) : undefined)).catch(() => undefined);
+    }
+
+    /**
+     * On disk before it leaves: a request may land although its answer never arrives (link lost, app
+     * killed). The next try then recognises my own write instead of taking it for a partner's.
+     * Returns the rows it noted something for.
+     */
+    private async noteSent(batch: OutboxRow[]): Promise<OutboxRow[]> {
+        const rows = batch.filter((row) => !row.unacked?.length || !same(row.unacked[row.unacked.length - 1], row.data));
+        const signed = batch.filter((row) => !row.senders?.includes(this.clientId));
+        const stored = [...new Set([...rows, ...signed])];
+        if (stored.length === 0) {
+            return rows;
+        }
+        for (const row of signed) {
+            // Sent by an app that did not note who: nothing can be concluded about those (see `learn`).
+            if (row.senders || !row.unacked?.length) {
+                row.senders = [...(row.senders ?? []), this.clientId];
+            }
+        }
+        for (const row of rows) {
+            row.unacked = [...(row.unacked ?? []).slice(-9), row.data];
+        }
+        this.persistChain = this.persistChain.then(() => db.liveOutbox.bulkPut(stored)).catch((error) => console.warn('live: outbox write failed', error));
+        // A disk that hangs must not stop syncing for good.
+        await Promise.race([this.persistChain, new Promise((resolve) => setTimeout(resolve, 3000))]);
+        return rows;
+    }
+
+    /** A partner's version right on top of the one I edited: then nothing I sent for it has landed. */
+    private learn(row: OutboxRow, entity: RemoteEntity | undefined) {
+        if (entity?.clientId && entity.version === row.base + 1 && row.unacked?.length && row.senders && !row.senders.includes(entity.clientId)) {
+            delete row.unacked;
+            this.persist(row);
+        }
+    }
+
+    /** The server answered and refused: what was just noted as sent did certainly not land. */
+    private unnoteSent(rows: OutboxRow[]) {
+        for (const row of rows) {
+            const current = this.pending.get(keyOf(row.collection, row.entityId));
+            const last = row.unacked?.[row.unacked.length - 1];
+            for (const item of new Set([row, current])) {
+                if (item?.unacked?.length && item.unacked[item.unacked.length - 1] === last) {
+                    item.unacked = item.unacked.slice(0, -1);
+                }
+            }
+            if (current) {
+                this.persist(current);
+            }
+        }
     }
 
     /**
@@ -911,6 +1161,7 @@ class Session {
     private async writeVersions(): Promise<void> {
         const versions = Object.fromEntries(this.versions);
         const lastSeq = this.storedSeq();
+        const homesSaved = this.homes.saving();
         if (!(await flushNow().catch(() => false)) || savedAs(this.link.projectId) !== this.link.projectId) {
             // The plan couldn't be stored — or it went to a copy (a newer app took the original over):
             // keep the old position, so the next session fetches again what the original lacks.
@@ -918,6 +1169,7 @@ class Session {
         }
         await kvSet(versionsKey(this.link.projectId), versions).catch(() => undefined);
         await kvSet(ordersKey(this.link.projectId), { last: Object.fromEntries(this.lastOrder), applied: Object.fromEntries(this.appliedOrder) } satisfies StoredOrders).catch(() => undefined);
+        await homesSaved();
         await db.liveLinks.update(this.link.projectId, { lastSeq }).catch(() => undefined);
     }
     private versionTimer = 0;
@@ -927,7 +1179,16 @@ class Session {
     }
 
     private nextBatch(): OutboxRow[] {
-        const rows = [...this.pending.values()].sort((a, b) => a.order - b.order);
+        const now = Date.now();
+        let rows = [...this.pending.values()].filter((row) => (this.heldRows.get(keyOf(row.collection, row.entityId)) ?? 0) <= now).sort((a, b) => a.order - b.order);
+        if (this.deletionsFirst) {
+            // Deleting what the server may never have had needs room there: those go last.
+            const all = rows.filter((row) => row.data === null);
+            const known = all.filter((row) => row.base > 0);
+            const deletions = known.length > 0 ? known : all;
+            this.deletionsFirst = deletions.length > 0;
+            rows = this.deletionsFirst ? deletions : rows;
+        }
         if (this.isolate) {
             return rows.slice(0, 1);
         }
@@ -945,14 +1206,25 @@ class Session {
     }
 
     async flush(): Promise<void> {
-        if (this.flushing || this.closed || !this.httpOk || this.outdated !== null) {
+        if (this.flushing || this.closed || !this.httpOk || this.outdated !== null || this.pushHold > Date.now()) {
             return;
         }
         this.flushing = true;
         let batch: OutboxRow[] = [];
         try {
             while (this.pending.size > 0 && !this.closed && this.outdated === null) {
+                if (this.idleRounds >= IDLE_ROUNDS) {
+                    // Whatever the reason: requests that get nothing done never follow each other without a pause.
+                    await new Promise((resolve) => setTimeout(resolve, IDLE_PAUSE_MS));
+                    if (this.closed) {
+                        return;
+                    }
+                }
+                this.idleRounds += 1;
                 batch = this.nextBatch();
+                if (batch.length === 0) {
+                    break;
+                }
                 // Pictures go up in the background: plan edits never wait behind a large upload.
                 this.queueUploads(batch);
                 const sent = new Map(batch.map((row) => [keyOf(row.collection, row.entityId), row]));
@@ -960,21 +1232,19 @@ class Session {
                 const format = this.wireFormat();
                 const ops = batch.map((row) => ({ collection: row.collection as RemoteCollection, entityId: row.entityId, data: tagFormat(row.collection as RemoteCollection, row.data, format), base: row.base }));
                 const bytes = JSON.stringify(ops).length;
+                const noted = await this.noteSent(batch);
+                if (this.closed || this.role === 'viewer') {
+                    this.inflight.clear();
+                    this.replayDeferred();
+                    return;
+                }
                 const started = Date.now();
                 let result: PushResult;
                 try {
                     result = await this.timed((signal) => this.transport.push(ops, this.clientId, signal), deadline(bytes));
                 } catch (error) {
-                    // The request may still have landed (only the reply got lost): remember what was
-                    // sent, so the retry recognises my own write instead of reporting a clash.
-                    if (!permanentError(error) && (error as Error)?.message !== 'forbidden') {
-                        for (const [key, row] of sent) {
-                            const current = this.pending.get(key);
-                            if (current) {
-                                current.unacked = [...(current.unacked ?? []).slice(-9), row.data];
-                                this.persist(current);
-                            }
-                        }
+                    if (classify(error) !== 'network' && !this.closed) {
+                        this.unnoteSent(noted);
                     }
                     throw error;
                 }
@@ -983,72 +1253,43 @@ class Session {
                     return;
                 }
                 this.httpOk = true;
+                this.pushHold = 0;
                 if (Date.now() - started < 3000 && bytes >= this.budget / 2) {
                     this.budget = Math.min(BUDGET_MAX, this.budget * 2);
+                }
+                if (result.applied.length > 0) {
+                    this.idleRounds = 0;
                 }
                 for (const applied of result.applied) {
                     const key = keyOf(applied.collection, applied.entityId);
                     this.versions.set(key, Math.max(this.versions.get(key) ?? 0, applied.version));
                     this.ownSeqMax = Math.max(this.ownSeqMax, applied.seq);
                     this.markSeq(applied.seq);
+                    this.heldRows.delete(key);
                     this.settle(key, sent.get(key), applied.version);
                 }
-                for (const raw of result.conflicts) {
-                    const key = keyOf(raw.collection, raw.entityId);
-                    const row = sent.get(key);
-                    const incoming = readFormat(raw.collection, raw.data);
-                    if (!incoming.ok) {
-                        if (incoming.reason === 'newer' && incoming.newer !== null) {
-                            // Its version is not recorded, so no later edit replaces it silently. Mine
-                            // stays queued and goes out after the update, checked against it then.
-                            this.outdate(incoming.newer);
-                        } else if (row) {
-                            // Mine is offered to the user instead of being lost. A broken tag may be
-                            // replaced («keep mine»: its version is recorded); a row a migration step
-                            // failed on may not (not recorded: «keep mine» meets it as a clash again).
-                            if (incoming.reason === 'tag') {
-                                this.versions.set(key, raw.version);
-                            }
-                            const current = this.pending.get(key);
-                            if (current) {
-                                this.pending.delete(key);
-                                this.forget(current);
-                            }
-                            this.surface({ collection: raw.collection, entityId: raw.entityId, mine: current?.data ?? row.data });
+                if (this.heldRows.size > 0 && batch.some((row) => row.data === null)) {
+                    // A deletion made room.
+                    this.heldRows.clear();
+                }
+                this.clearTrouble();
+                // Refused as a clash: this attempt did not land (an earlier one may have).
+                const clashed = new Set(result.conflicts.map((raw) => keyOf(raw.collection, raw.entityId)));
+                this.unnoteSent(noted.filter((row) => clashed.has(keyOf(row.collection, row.entityId))));
+                let listed = 0;
+                let name = '';
+                try {
+                    for (const raw of result.conflicts) {
+                        const kept = await this.reconcile(raw, sent.get(keyOf(raw.collection, raw.entityId)));
+                        if (this.closed) {
+                            return;
                         }
-                        continue;
+                        listed += kept.count;
+                        name = kept.count > 0 ? kept.label : name;
                     }
-                    const conflict = { ...raw, data: incoming.data };
-                    this.versions.set(key, conflict.version);
-                    if (!row) {
-                        continue;
-                    }
-                    if (same(conflict.data, row.data)) {
-                        // My write had already landed (lost acknowledgement): nothing clashed.
-                        this.settle(key, row, conflict.version);
-                    } else if (same(conflict.data, row.prev) || (this.pending.get(key) ?? row).unacked?.some((data) => same(conflict.data, data))) {
-                        // The server holds what I edited from, or my own earlier write whose reply got
-                        // lost: only my base was stale.
-                        const current = this.pending.get(key) ?? row;
-                        current.base = conflict.version;
-                        current.prev = conflict.data;
-                        delete current.unacked;
-                        this.persist(current);
-                    } else {
-                        // A real clash: the server value applies, mine is offered to the user.
-                        const mine = this.pending.get(key)?.data ?? row.data;
-                        const current = this.pending.get(key);
-                        if (current) {
-                            this.pending.delete(key);
-                            this.forget(current);
-                        }
-                        this.applyRemote([{ collection: conflict.collection, entityId: conflict.entityId, data: conflict.data }]);
-                        if (conflict.collection === 'order' && Array.isArray(conflict.data)) {
-                            // My reorder lost: the server's order is the one to remember.
-                            this.lastOrder.set(conflict.entityId, conflict.data as string[]);
-                        }
-                        this.surface({ collection: conflict.collection, entityId: conflict.entityId, mine });
-                    }
+                } finally {
+                    // One message for all of them: hours offline can end in dozens.
+                    this.announceConflicts(listed, name);
                 }
                 this.saveVersions();
                 useLive.setState({ queued: this.pending.size });
@@ -1065,97 +1306,493 @@ class Session {
             this.replayDeferred();
             const message = error instanceof Error ? error.message : String(error);
             console.warn('live: push failed', message);
-            if (message === 'forbidden') {
-                await this.demote();
-            } else if (permanentError(error)) {
-                if (batch.length > 1) {
-                    // Find the one bad change by sending one at a time.
-                    this.isolate = true;
-                    this.later(() => void this.flush(), 0);
-                } else if (batch[0]) {
-                    this.quarantine(batch[0]);
-                    this.isolate = false;
-                    this.later(() => void this.flush(), 0);
-                }
-            } else {
-                // Timeout or dropped connection: smaller requests from now on, then try again.
-                this.budget = Math.max(BUDGET_MIN, Math.floor(this.budget / 4));
-                this.httpOk = false;
-                this.showStatus();
-                this.scheduleRetry(() => void this.catchUp());
-            }
+            await this.pushFailed(error, batch);
         } finally {
             this.flushing = false;
+        }
+    }
+
+    private async pushFailed(error: unknown, batch: OutboxRow[]) {
+        const kind = classify(error);
+        const trouble = troubleOf(kind);
+        const again = () => this.later(() => void this.flush(), 0);
+        if (kind === 'forbidden') {
+            await this.checkRole(true);
+            return;
+        }
+        if ((kind === 'permanent' || kind === 'planFull') && batch.length > 1) {
+            // Find the one bad change by sending one at a time (a full plan still takes edits that don't grow it).
+            this.isolate = true;
+            again();
+            return;
+        }
+        if (kind === 'planFull' && batch[0]) {
+            // All refused ones share one wait: thirty waiting objects are one full plan, not thirty failures.
+            const until = Math.max(0, ...this.heldRows.values());
+            this.heldRows.set(keyOf(batch[0].collection, batch[0].entityId), until > Date.now() ? until : this.hold('planFull'));
+            again();
+            return;
+        }
+        if (kind === 'permanent' && batch[0]) {
+            this.isolate = false;
+            if (await this.quarantine(batch[0], (error as { code?: unknown })?.code === 'AT006' || message(error).startsWith('AT006'))) {
+                again();
+            } else {
+                this.scheduleRetry(() => void this.catchUp());
+            }
+            return;
+        }
+        if (kind === 'quota' && batch.some((row) => row.data !== null) && [...this.pending.values()].some((row) => row.data === null && (this.heldRows.get(keyOf(row.collection, row.entityId)) ?? 0) <= Date.now())) {
+            // A full server still takes what makes room.
+            this.deletionsFirst = true;
+            again();
+            return;
+        }
+        if (trouble) {
+            this.deletionsFirst = false;
+            this.pushHold = this.hold(trouble);
+            return;
+        }
+        // Timeout or dropped connection: smaller requests from now on, then try again.
+        this.budget = Math.max(BUDGET_MIN, Math.floor(this.budget / 4));
+        this.httpOk = false;
+        this.scheduleRetry(() => void this.catchUp());
+        this.showStatus();
+    }
+
+    /**
+     * The server holds a newer version than the one I edited: combine both. My losing values are on
+     * disk before the queued change or the plan is touched; the combined object is sent again.
+     */
+    private async reconcile(raw: PushResult['conflicts'][number], sent: OutboxRow | undefined): Promise<{ count: number; label: string }> {
+        const key = keyOf(raw.collection, raw.entityId);
+        const nothing = { count: 0, label: '' };
+        const incoming = readFormat(raw.collection, raw.data);
+        if (!incoming.ok && incoming.reason === 'newer' && incoming.newer !== null) {
+            // Its version is not recorded, so no later edit replaces it silently. Mine stays queued and
+            // goes out after the update, checked against it then.
+            this.outdate(incoming.newer);
+            return nothing;
+        }
+        // A row a migration step failed on is not recorded either: «use mine» meets it as a clash again.
+        const recordVersion = () => {
+            if (incoming.ok || incoming.reason === 'tag') {
+                this.versions.set(key, raw.version);
+            }
+        };
+        if (!sent) {
+            recordVersion();
+            return nothing;
+        }
+        const theirs = incoming.ok ? incoming.data ?? null : null;
+        if (incoming.ok && same(theirs, sent.data)) {
+            // My write had already landed (lost acknowledgement): nothing clashed.
+            recordVersion();
+            this.settle(key, sent, raw.version);
+            return nothing;
+        }
+        const readable = incoming.ok && (theirs === null || raw.collection === 'order' || toLocal({ collection: raw.collection, entityId: raw.entityId, data: theirs }) !== null);
+        const author = raw.by ? raw.by.slice(0, 40) : this.authors.get(key) ?? null;
+        while (true) {
+            const row = this.pending.get(key);
+            if (!row) {
+                // Withdrawn meanwhile (the plan went to a copy, or the queue was set aside).
+                return nothing;
+            }
+            this.learn(row, this.passed.get(key));
+            this.learn(row, this.deferred.get(key));
+            const { merged, clashes, resend } = this.combine(raw.collection, row, theirs, readable, raw.version > row.base + 1);
+            const label = raw.collection === 'order' ? t('live.orderOf', { name: t(`live.kinds.${raw.entityId as SyncedCollection}`) }) : labelFor(raw.collection, row.data ?? theirs ?? row.prev);
+            let fresh = 0;
+            if (clashes.length > 0) {
+                try {
+                    fresh = (await keepConflicts(conflictRows({
+                        projectId: this.link.projectId, collection: raw.collection, entityId: raw.entityId, clashes, mine: row.data, label, by: author, mark: `v${raw.version}`,
+                    }))).length;
+                } catch (error) {
+                    // Cannot be kept, so it is not given up either: it stays queued and is tried again.
+                    this.warnKeep();
+                    throw error;
+                }
+                if (this.closed) {
+                    return nothing;
+                }
+                if (this.pending.get(key) !== row) {
+                    // Edited again while that was written: combine the newest state.
+                    continue;
+                }
+            }
+            recordVersion();
+            this.passed.delete(key);
+            if (resend) {
+                // Its time is new as well: a plan stored before this merge lacks the partner's part.
+                const next: OutboxRow = { ...row, data: wire(merged), prev: theirs, base: raw.version, createdAt: this.stamp() };
+                delete next.unacked;
+                delete next.senders;
+                this.pending.set(key, next);
+                this.persist(next);
+            } else {
+                this.pending.delete(key);
+                this.forgetAfterSave(row);
+            }
+            if (readable) {
+                if (raw.collection === 'order') {
+                    this.lastOrder.set(raw.entityId, merged as string[]);
+                }
+                this.applyRemote([{ collection: raw.collection, entityId: raw.entityId, data: merged }]);
+            }
+            return { count: fresh, label };
+        }
+    }
+
+    /** What a refused change and the server's version make together, and whether it has to be sent. */
+    private combine(collection: RemoteCollection, row: OutboxRow, theirs: unknown, readable: boolean, wentOn = false): { merged: unknown; clashes: FieldClash[]; resend: boolean } {
+        const whole = { path: [], base: row.prev, mine: row.data, theirs };
+        if (!readable) {
+            return { merged: theirs, clashes: [whole], resend: false };
+        }
+        if (collection === 'order') {
+            const list = (value: unknown) => (Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []);
+            if (row.unacked?.some((data) => same(data, theirs))) {
+                return { merged: row.data, clashes: [], resend: true };
+            }
+            // Taken back after it was sent: compared with what was sent, that is a change (see merge.ts).
+            const from = same(row.data, row.prev) ? [...(row.unacked ?? [])].reverse().find((data) => !same(data, row.data)) ?? row.prev : row.prev;
+            const result = mergeOrder(list(from), list(row.data), list(theirs));
+            return { merged: result.merged, clashes: result.clash ? [{ ...whole, theirs: result.merged }] : [], resend: result.changed };
+        }
+        if (theirs === null && row.prev === null && row.data !== null && !row.unacked?.some((data) => data === null)) {
+            // Created here, it had landed unseen, and a partner deleted it: not created again for everyone.
+            return { merged: null, clashes: [whole], resend: false };
+        }
+        const { merged, clashes } = mergeEntity(row.prev, row.data, theirs, (value) => validEntity(collection, value), { collection: collection as DiffCollection | 'meta', alts: row.unacked, wentOn });
+        return { merged, clashes, resend: !same(merged, theirs) };
+    }
+
+    private announceConflicts(count: number, name: string | undefined) {
+        if (count > 0) {
+            toast(count === 1 ? t('live.conflict', { name: name ?? '' }) : t('live.conflictMany', { n: count }), { tone: 'warn', action: { label: t('live.conflictOpen'), run: () => useUi.getState().set({ panel: 'live', sheet: 'half' }) } });
+        }
+    }
+
+    private warnKeep() {
+        if (!this.keepWarned) {
+            this.keepWarned = true;
+            toast(t('live.keepFailed'), { tone: 'danger' });
         }
     }
 
     /** After the server accepted (or already had) my row for `key`. */
     private settle(key: string, sent: OutboxRow | undefined, version: number) {
         const current = this.pending.get(key);
+        this.passed.delete(key);
         if (current && current === sent) {
             this.pending.delete(key);
             this.forget(current);
         } else if (current) {
             // Edited again while in flight: that edit builds on what was just accepted.
             current.base = version;
-            current.prev = sent?.data ?? current.prev;
+            current.prev = sent ? sent.data : current.prev;
             delete current.unacked;
+            delete current.senders;
             this.persist(current);
         }
     }
 
-    /** A change the server can never accept: drop it from the queue and say so. */
-    private quarantine(row: OutboxRow) {
+    private shelf(reason: ShelfReason, rows: OutboxRow[], restore?: string[]): Shelf {
+        return {
+            id: uid('shelf'), projectId: this.link.projectId, planName: useProject.getState().project?.name ?? this.link.name, reason,
+            rows: rows.map((row) => ({ ...row })), createdAt: new Date().toISOString(), restore, state: 'open',
+        };
+    }
+
+    /**
+     * A change the server can never accept: set it aside, take it out of the queue and say so.
+     * `tooMany`: the plan holds as many of these as it may. An object created here then leaves the
+     * plan as well — with the partner's in its place, it would be one too many to open the plan again.
+     */
+    private async quarantine(row: OutboxRow, tooMany = false): Promise<boolean> {
         const key = keyOf(row.collection, row.entityId);
+        try {
+            await keepShelf(this.shelf('rejected', [row]));
+        } catch (error) {
+            console.warn('live: refused change could not be set aside', error);
+            this.warnKeep();
+            return false;
+        }
         if (this.pending.get(key) === row) {
             this.pending.delete(key);
             this.forget(row);
+            const newer = this.passed.get(key);
+            this.passed.delete(key);
+            if (newer && newer.version > (this.versions.get(key) ?? 0)) {
+                // A partner changed the object meanwhile: that part comes in now, mine stays only here.
+                const { merged } = this.combine(newer.collection, row, newer.data, true);
+                if (this.applyRemote([{ collection: newer.collection, entityId: newer.entityId, data: merged }])) {
+                    this.versions.set(key, newer.version);
+                    this.saveVersions();
+                }
+            } else if (tooMany && row.prev === null) {
+                this.applyRemote([{ collection: row.collection as RemoteCollection, entityId: row.entityId, data: null }]);
+                this.retryUnfit();
+            }
         }
         useLive.setState({ queued: this.pending.size });
-        toast(t('live.rejected', { name: labelFor(row.collection as RemoteCollection, row.data) }), { tone: 'danger' });
+        toast(t('live.rejected', { name: labelFor(row.collection as RemoteCollection, row.data ?? row.prev) }), { tone: 'danger' });
+        return true;
     }
 
-    /** Role lowered on the server: drop queued writes and restore the server state of those objects. */
-    private async demote() {
-        const keys = [...this.pending.keys()];
-        this.link.role = 'viewer';
-        await db.liveLinks.put(this.link);
-        for (const row of this.pending.values()) {
-            this.forget(row);
+    private retryUnfit() {
+        const waiting = [...this.unfit.values()];
+        this.unfit.clear();
+        waiting.forEach((entity) => this.onRemote(entity));
+    }
+
+    /** Move the whole queue to the kept changes of this device (never sent any more). */
+    private async shelveQueue(): Promise<Shelf | null> {
+        const rows = [...this.pending.values()];
+        if (rows.length === 0) {
+            return null;
         }
-        this.pending.clear();
-        this.uploadQueue.clear();
-        this.failedUploads.clear();
-        this.refusedUploads.clear();
-        useProject.getState().setReadOnly('viewer');
-        useLive.setState({ role: 'viewer', queued: 0 });
-        if (!this.demoted) {
-            this.demoted = true;
-            toast(t('live.nowViewer'), { tone: 'warn' });
-        }
+        const shelf = this.shelf('demoted', rows, rows.map((row) => keyOf(row.collection, row.entityId)));
         try {
-            const all = await pullAll(this.transport, undefined, this.life.signal);
-            const wanted = new Set(keys);
-            for (const entity of all) {
-                const key = keyOf(entity.collection, entity.entityId);
-                if (wanted.has(key)) {
-                    this.versions.delete(key);
-                    this.onRemote(entity);
-                }
-            }
-        } catch {
-            // Next catch-up brings them.
+            await keepShelf(shelf);
+        } catch (error) {
+            // Left in the queue: tried again at the next start.
+            console.warn('live: queue could not be set aside', error);
+            this.warnKeep();
+            return null;
         }
+        rows.forEach((row) => this.forget(row));
+        this.pending.clear();
+        return shelf;
     }
 
-    private surface(conflict: { collection: RemoteCollection; entityId: string; mine: unknown | null }) {
-        if (conflict.collection === 'order') {
-            // Order clashes resolve to the server's order; nothing worth asking about.
+    /**
+     * Ask the server what this device may do: a removed member or an ended plan answers with
+     * nothing at all, so silence alone would look like «in sync». `refused`: a write was just denied.
+     */
+    checkRole(refused = false): Promise<void> {
+        this.roleCheck ??= this.askRole(refused).finally(() => {
+            this.roleCheck = null;
+        });
+        return this.roleCheck;
+    }
+
+    private async askRole(refused: boolean): Promise<void> {
+        const again = () => this.scheduleRetry(() => void this.catchUp());
+        if (!this.transport.myRole) {
+            this.roleAt = Date.now();
+            if (refused) {
+                await this.demote();
+            }
             return;
         }
-        const item: LiveConflict = { id: uid('cf'), ...conflict, label: labelFor(conflict.collection, conflict.mine) };
-        useLive.setState({ conflicts: [...useLive.getState().conflicts.slice(-19), item] });
-        toast(t('live.conflict', { name: item.label }), { tone: 'warn', action: { label: t('live.conflictOpen'), run: () => useUi.getState().set({ panel: 'live', sheet: 'half' }) } });
+        const ask = () => this.timed((signal) => this.transport.myRole!(signal), 20000);
+        try {
+            let answer = await ask();
+            if (answer.role === null && !this.closed) {
+                // Leaving a plan is final for this device: only on a second, equal answer.
+                await new Promise((resolve) => setTimeout(resolve, 1500));
+                answer = await ask();
+            }
+            if (this.closed) {
+                return;
+            }
+            this.roleAt = Date.now();
+            const { role } = answer;
+            if (role === null) {
+                void endMembership(this.link.projectId, answer.ended ? 'ended' : 'removed');
+            } else if (role === 'viewer' && this.role !== 'viewer') {
+                await this.demote();
+            } else if (role !== this.role) {
+                await this.promote(role);
+            } else if (refused) {
+                // Allowed after all (changed back meanwhile): the queue is tried again.
+                again();
+            }
+        } catch (error) {
+            console.warn('live: role could not be checked', error);
+            if (refused && !this.closed) {
+                again();
+            }
+        }
+    }
+
+    private async promote(role: LiveRole) {
+        const wasViewer = this.role === 'viewer';
+        if (wasViewer) {
+            // Leftovers of an earlier demotion first: from here on edits count again.
+            await this.restoreServerState();
+        }
+        this.link.role = role;
+        await db.liveLinks.update(this.link.projectId, { role });
+        if (this.closed) {
+            return;
+        }
+        useLive.setState({ role });
+        this.track();
+        if (!wasViewer) {
+            return;
+        }
+        if (useProject.getState().readOnly === 'viewer' && useProject.getState().project?.id === this.link.projectId) {
+            useProject.getState().setReadOnly(false);
+        }
+        toast(t('live.nowAdmin'), { tone: 'ok' });
+        void this.transport.chatHistory().then((chat) => !this.closed && useLive.setState({ chat })).catch(() => undefined);
+    }
+
+    /** Role lowered on the server: set the unsent changes aside, then show the server's state of those objects. */
+    private async demote() {
+        if (this.demoting || this.role === 'viewer') {
+            return;
+        }
+        this.demoting = true;
+        try {
+            // First no more edits, then the queue: nothing can slip in between.
+            useProject.getState().setReadOnly('viewer');
+            this.link.role = 'viewer';
+            const shelf = await this.shelveQueue();
+            await db.liveLinks.update(this.link.projectId, { role: 'viewer' });
+            this.uploadQueue.clear();
+            this.failedUploads.clear();
+            this.refusedUploads.clear();
+            this.heldRows.clear();
+            this.pushHold = 0;
+            this.clearTrouble();
+            if (this.closed) {
+                return;
+            }
+            useLive.setState({ role: 'viewer', queued: this.pending.size, chat: [], unread: 0, editing: {} });
+            this.track();
+            if (shelf) {
+                toast(t('live.nowViewerUnsent', { n: shelf.rows.length }), { tone: 'warn', action: { label: t('live.shelfSave'), run: () => void keepShelfAsPlan(shelf) } });
+            } else {
+                toast(t('live.nowViewer'), { tone: 'warn' });
+            }
+            await this.restoreServerState();
+        } finally {
+            this.demoting = false;
+        }
+    }
+
+    /**
+     * Objects whose unsent changes were set aside show what the server has (tried again later if
+     * offline). After `requestFullResync` that goes for every object.
+     */
+    private async restoreServerState() {
+        const demoted = useKept.getState().shelves.some((shelf) => shelf.projectId === this.link.projectId && shelf.restore?.length);
+        if (this.closed || (!demoted && !this.fullResync)) {
+            return;
+        }
+        const full = this.fullResync;
+        try {
+            const shelves = await pendingRestores(this.link.projectId);
+            const wanted = new Set(shelves.flatMap((shelf) => shelf.restore ?? []));
+            const known = new Map(this.versions);
+            const found = new Map((await pullAll(this.transport, undefined, this.life.signal)).map((entity) => [keyOf(entity.collection, entity.entityId), entity]));
+            const plan = useProject.getState().project;
+            if (this.closed || plan?.id !== this.link.projectId) {
+                return;
+            }
+            if (!found.has(keyOf('meta', 'meta'))) {
+                // Every plan has its settings on the server: without them this answer is not the whole plan.
+                throw new Error('incomplete');
+            }
+            if (full) {
+                found.forEach((_entity, key) => wanted.add(key));
+                if (this.role === 'viewer') {
+                    // Objects only this copy has; an admin's own are never removed unseen.
+                    SYNCED_COLLECTIONS.forEach((collection) => (plan[collection] as { id: string }[]).forEach((item) => wanted.add(keyOf(collection, item.id))));
+                }
+            }
+            const changes: { collection: RemoteCollection; entityId: string; data: unknown | null }[] = [];
+            const versions = new Map<string, number>();
+            for (const key of wanted) {
+                const entity = found.get(key);
+                const collection = key.slice(0, key.indexOf(':')) as RemoteCollection;
+                const entityId = key.slice(key.indexOf(':') + 1);
+                const incoming = entity ? readFormat(entity.collection, entity.data) : null;
+                const now = this.versions.get(key) ?? 0;
+                // What arrived or was sent while the whole state was being read is newer than that state.
+                // (Compared with the start: versions that really went back on the server are taken over.)
+                const overtaken = now > (known.get(key) ?? 0) && (entity?.version ?? 0) < now;
+                if (this.pending.has(key) || overtaken) {
+                    continue;
+                }
+                if (entity && incoming?.ok) {
+                    changes.push({ collection, entityId, data: incoming.data ?? null });
+                    versions.set(key, entity.version);
+                } else if (!entity && collection !== 'meta' && collection !== 'order') {
+                    // Only ever existed here.
+                    changes.push({ collection, entityId, data: null });
+                }
+            }
+            // All at once: an object and its layer may only go together.
+            const together = changes.length === 0 || this.applyRemote(changes);
+            for (const change of changes) {
+                const key = keyOf(change.collection, change.entityId);
+                if ((together || this.applyRemote([change])) && versions.has(key)) {
+                    this.versions.set(key, versions.get(key)!);
+                }
+            }
+            this.saveVersions();
+            for (const shelf of shelves) {
+                await updateShelf(shelf.id, { restore: [] });
+            }
+            if (full) {
+                this.fullResync = false;
+                await db.kv.delete(resyncKey(this.link.projectId));
+            }
+        } catch (error) {
+            console.warn('live: server state not restored yet', error);
+        }
+    }
+
+    /** The plan was changed past the server (a plan code): bring it back to the server's state. */
+    resync() {
+        this.fullResync = true;
+        void this.catchUp();
+    }
+
+    /** Tell the other admins what I am working on — a hint, never a lock. */
+    private announceEditing(touched: string[] = []) {
+        const announce = this.transport.announceEditing?.bind(this.transport);
+        const { presence } = useLive.getState();
+        if (!announce || this.role === 'viewer' || !presence.some((p) => p.clientId !== this.clientId && p.role !== 'viewer')) {
+            return;
+        }
+        window.clearTimeout(this.editingTimer);
+        this.timers.delete(this.editingTimer);
+        this.editingTimer = this.later(() => {
+            const { mode, selection } = useUi.getState();
+            const ids = [...new Set([...(mode === 'plan' ? selection : []), ...touched])].slice(0, 5);
+            const signature = ids.join('|');
+            if (signature === this.editingSent.ids && (ids.length === 0 || Date.now() - this.editingSent.at < EDITING_REPEAT_MS)) {
+                return;
+            }
+            this.editingSent = { at: Date.now(), ids: signature };
+            announce({ from: this.clientId, name: displayName(), ids });
+        }, Math.max(300, this.editingSent.at + EDITING_MS - Date.now()));
+    }
+
+    private onEditing(message: EditingMessage) {
+        if (this.closed || this.role === 'viewer' || typeof message?.from !== 'string' || message.from === this.clientId || !Array.isArray(message.ids)) {
+            return;
+        }
+        const at = Date.now();
+        const ids = message.ids.filter((id): id is string => typeof id === 'string').slice(0, 5);
+        const without = () => Object.fromEntries(Object.entries(useLive.getState().editing).filter(([from]) => from !== message.from));
+        if (ids.length === 0) {
+            useLive.setState({ editing: without() });
+            return;
+        }
+        useLive.setState({ editing: { ...without(), [message.from]: { name: String(message.name ?? '').slice(0, 40), ids, at } } });
+        this.later(() => {
+            if (useLive.getState().editing[message.from]?.at === at) {
+                useLive.setState({ editing: without() });
+            }
+        }, EDITING_FORGET_MS);
     }
 
     /** Pictures referenced by these rows (image maps, team logos) go into the upload queue. */
@@ -1164,8 +1801,15 @@ class Session {
             return;
         }
         for (const row of rows) {
-            const data = row.data as { asset?: string; logoAsset?: string } | null;
-            const hash = row.collection === 'images' ? data?.asset : row.collection === 'teams' ? data?.logoAsset : undefined;
+            const pictureOf = (value: unknown) => {
+                const data = value as { asset?: string; logoAsset?: string } | null;
+                return row.collection === 'images' ? data?.asset : row.collection === 'teams' ? data?.logoAsset : undefined;
+            };
+            const hash = pictureOf(row.data);
+            if (hash && pictureOf(row.prev) !== hash) {
+                // Newly shown (perhaps again, after an undo): unused pictures get removed on the server, so ask.
+                this.uploaded.delete(hash);
+            }
             // A refused picture is not re-sent on every edit of its row (dragging corners).
             if (hash && !this.uploaded.has(hash) && !this.refusedUploads.has(hash)) {
                 this.uploadQueue.add(hash);
@@ -1228,7 +1872,7 @@ class Session {
                     const wait = retry ? Math.min(retry.wait * 2, 15 * 60 * 1000) : 15000;
                     this.assetRetry.set(`up:${hash}`, { at: Date.now() + wait, wait });
                     const text = String((error as Error)?.message ?? error);
-                    const lasting = (error as { permanent?: boolean })?.permanent || permanentError(error) || /quota|storage.*(full|exceed)|location|unauthenticated|too large/i.test(text);
+                    const lasting = (error as { permanent?: boolean })?.permanent || !['network', 'busy'].includes(classify(error)) || /quota|storage.*(full|exceed)|location|unauthenticated|too large/i.test(text);
                     if (lasting && !/rate.?limit|too many requests|429/i.test(text)) {
                         // Refused for a reason that won't change by itself: one timer per picture tries
                         // again later; polls and row edits leave it alone meanwhile.
@@ -1496,6 +2140,12 @@ class Session {
             return;
         }
         this.markSeq(raw.seq);
+        if (raw.clientId !== this.clientId) {
+            const name = raw.by ? raw.by.slice(0, 40) : useLive.getState().presence.find((p) => p.clientId === raw.clientId)?.name;
+            if (name) {
+                this.authors.set(keyOf(raw.collection, raw.entityId), name);
+            }
+        }
         const incoming = readFormat(raw.collection, raw.data);
         if (!incoming.ok) {
             if (incoming.reason === 'tag') {
@@ -1548,7 +2198,9 @@ class Session {
             return;
         }
         if (this.pending.has(key)) {
-            // My waiting edit is based on an older version: its push meets this one as a conflict.
+            // My waiting edit is based on an older version: its push meets this one and both are combined.
+            this.learn(this.pending.get(key)!, entity);
+            this.passed.set(key, entity);
             return;
         }
         const plan = useProject.getState().project;
@@ -1558,8 +2210,10 @@ class Session {
             // Not applied (invalid for this device, or the plan was just closed): its version is not
             // recorded and the stored seq stays below it, so the next session pulls it again.
             this.holdSeq = Math.min(this.holdSeq, entity.seq - 1);
+            this.unfit.set(key, raw);
             return;
         }
+        this.unfit.delete(key);
         if (entity.collection === 'order' && Array.isArray(entity.data)) {
             this.lastOrder.set(entity.entityId, entity.data as string[]);
         } else if (!existed && entity.data !== null) {
@@ -1604,7 +2258,7 @@ class Session {
         const deletes = entities.filter((e) => e.data === null && e.collection !== 'meta' && e.collection !== 'order')
             .map((e) => ({ collection: e.collection as DiffCollection, entityId: e.entityId, data: null }));
         const ops = entities.filter((e) => e.data !== null).map(toLocal).filter((op): op is EntityOp => op !== null);
-        const all = [...ops, ...deletes];
+        const { ops: all, done } = this.homes.arriving(useProject.getState().project!, [...ops, ...deletes]);
         if (all.length === 0) {
             return entities.every((e) => e.data === null);
         }
@@ -1614,7 +2268,7 @@ class Session {
         if (!applied) {
             const current = useProject.getState().project;
             // A no-op (already equal) is fine; a rejection is not.
-            const unchanged = current && all.every((op) => {
+            const unchanged = current && all.map((op) => this.homes.unchanged(current, op)).every((op) => {
                 const value = entityOf(current, op) ?? null;
                 if (op.entityId === ORDER_ID && Array.isArray(op.data) && Array.isArray(value)) {
                     // An order may name objects not here (yet): it holds when the ones here follow it.
@@ -1629,6 +2283,7 @@ class Session {
                 return false;
             }
         }
+        done();
         return true;
     }
 
@@ -1721,7 +2376,9 @@ async function stopSession() {
 /** Connect the open plan if it is linked to a live plan (called when the workspace opens). */
 export async function connectLive(projectId: string): Promise<void> {
     const token = ++generation;
+    const shown = useProject.getState().project;
     await stopSession();
+    void openKept(projectId).catch((error) => console.warn('live: kept changes could not be read', error));
     const link = await db.liveLinks.get(projectId);
     if (token !== generation || !link || (link.backend === 'supabase' && !supabaseConfigured())) {
         return;
@@ -1731,7 +2388,17 @@ export async function connectLive(projectId: string): Promise<void> {
         useProject.getState().setReadOnly('viewer');
     }
     const backend = backendFor(link.backend);
-    const userId = await backend.userId();
+    let transport: LiveTransport | null = null;
+    if (link.userId === VIEW_USER) {
+        // A public view link needs no account.
+        try {
+            transport = await openView(link);
+        } catch (error) {
+            console.warn('live: view link not usable', error);
+            return;
+        }
+    }
+    const userId = transport ? VIEW_USER : await backend.userId();
     if (token !== generation) {
         return;
     }
@@ -1740,7 +2407,7 @@ export async function connectLive(projectId: string): Promise<void> {
         useLive.setState({ status: 'off', error: 'other-account' });
         return;
     }
-    const next = new Session(link, backend.open(link.remoteId));
+    const next = new Session(link, transport ?? backend.open(link.remoteId), shown?.id === projectId ? shown : null);
     session = next;
     try {
         await next.start();
@@ -1812,20 +2479,79 @@ export async function joinLive(code: string, kind: 'supabase' | 'loopback', onPr
     // The versions this copy is based on, so the first edit isn't mistaken for a clash.
     await kvSet(versionsKey(project.id), Object.fromEntries(entities.map((e) => [keyOf(e.collection, e.entityId), e.version])));
     await db.liveLinks.put({ projectId: project.id, remoteId: info.planId, role: info.role, backend: kind, lastSeq: entities.reduce((max, e) => Math.max(max, e.seq), 0), name: info.name, userId });
+    await storeHomes(project);
     return { project, info, alreadyMember: false };
 }
 
-/** Stop syncing this plan on this device; the local copy stays (unsent changes are dropped). */
-export async function unlinkLive(projectId: string): Promise<void> {
+/**
+ * Stop syncing this plan on this device. The local copy stays as it is; what was not sent is also
+ * set aside as a list (it can be exported or saved as a plan of its own).
+ */
+export async function unlinkLive(projectId: string, reason: ShelfReason = 'unlinked'): Promise<void> {
+    const name = (await db.liveLinks.get(projectId))?.name ?? '';
     await disconnectLive();
+    const rows = await db.liveOutbox.where('projectId').equals(projectId).toArray();
+    if (rows.length > 0) {
+        const open = useProject.getState().project;
+        await keepShelf({ id: uid('shelf'), projectId, planName: open?.id === projectId ? open.name : name, reason, rows, createdAt: new Date().toISOString(), state: 'open' });
+    }
     await db.liveLinks.delete(projectId);
     await db.liveOutbox.where('projectId').equals(projectId).delete();
     await db.kv.delete(versionsKey(projectId));
     await db.kv.delete(ordersKey(projectId));
+    await db.kv.delete(homesKey(projectId));
+    await db.kv.delete(resyncKey(projectId));
     await db.kv.where('key').startsWith(`live:stuck:${projectId}|`).delete();
     if (useProject.getState().readOnly === 'viewer') {
         useProject.getState().setReadOnly(false);
     }
+}
+
+/** No longer a member, or the plan was ended by its owner: this device keeps its copy and stops syncing. */
+async function endMembership(projectId: string, reason: 'removed' | 'ended'): Promise<void> {
+    try {
+        await unlinkLive(projectId, reason);
+    } catch (error) {
+        console.warn('live: leaving failed', error);
+        return;
+    }
+    if (useProject.getState().project?.id === projectId) {
+        useLive.setState({ error: reason });
+    }
+    toast(t(reason === 'ended' ? 'live.endedByOwner' : 'live.removed'), { tone: 'warn', action: { label: t('live.conflictOpen'), run: () => useUi.getState().set({ panel: 'live', sheet: 'half' }) } });
+}
+
+/** Save set-aside changes as a plan of their own and say where they are. */
+export async function keepShelfAsPlan(shelf: Shelf): Promise<void> {
+    try {
+        const copy = await saveShelfAsPlan(shelf);
+        await finishShelf(shelf.id);
+        toast(t('live.shelfSaved', { name: copy.name }), { tone: 'ok' });
+    } catch (error) {
+        console.warn('live: set-aside changes could not be saved', error);
+        toast(t('live.shelfFailed'), { tone: 'danger' });
+    }
+}
+
+/** Ask for the own role now (somebody changed the members). */
+export function recheckRole(): void {
+    void session?.checkRole();
+}
+
+/**
+ * The stored copy was changed without the server (a plan taken over by code while offline): with the
+ * next connection it follows the server again, objects unknown there included (viewers only).
+ */
+export async function requestFullResync(projectId: string): Promise<void> {
+    await kvSet(resyncKey(projectId), true);
+    if (session?.link.projectId === projectId) {
+        session.resync();
+    }
+}
+
+/** End a long wait (server paused, quota) because the user asks. */
+export function retryNow(): void {
+    session?.retryNow();
 }
 
 export async function createInvite(role: 'admin' | 'viewer'): Promise<string> {
@@ -1884,18 +2610,4 @@ export function loadPictures(hashes?: string[]) {
 
 export function myClientId(): string | null {
     return session?.clientId ?? null;
-}
-
-/** Re-apply my version of a clashing object on top of the current server state. */
-export function resolveConflict(id: string, keepMine: boolean) {
-    const conflict = useLive.getState().conflicts.find((c) => c.id === id);
-    useLive.setState({ conflicts: useLive.getState().conflicts.filter((c) => c.id !== id) });
-    if (!conflict || !keepMine || !session || session.role === 'viewer') {
-        return;
-    }
-    const op = toLocal({ collection: conflict.collection, entityId: conflict.entityId, data: conflict.mine });
-    const remove = conflict.mine === null && conflict.collection !== 'meta' && conflict.collection !== 'order';
-    mutate(t('live.keepMine'), (draft) => {
-        applyOps(draft as Project, remove ? [{ collection: conflict.collection as DiffCollection, entityId: conflict.entityId, data: null }] : op ? [op] : []);
-    });
 }

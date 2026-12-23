@@ -107,6 +107,11 @@ a {
     flex-wrap: wrap;
 }
 
+.section__title h3 {
+    font-size: inherit;
+    font-weight: inherit;
+}
+
 .spacer {
     flex: 1;
 }

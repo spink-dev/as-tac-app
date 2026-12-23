@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
+import { Children, cloneElement, createContext, isValidElement, useCallback, useContext, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactElement, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import gsap from 'gsap';
 import Lenis from 'lenis';
 import { useUi } from '../core/store/ui';
 import { useT } from '../i18n';
+import { colorName } from './colorNames';
 
 export const ICON = { size: 20, strokeWidth: 1.75 } as const;
+
+/** Inside a Field that is itself the named group, a nested control doesn't open a second, unnamed one. */
+const InFieldGroup = createContext(false);
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
@@ -31,8 +35,9 @@ export function IconButton({ label, pressed, small, tipPos, className = '', chil
 }
 
 export function Segmented<T extends string>({ value, options, onChange, block, label, disabled }: { value: T; options: { value: T; label: ReactNode; title?: string }[]; onChange: (value: T) => void; block?: boolean; label?: string; disabled?: boolean }) {
+    const grouped = useContext(InFieldGroup);
     return (
-        <div className={`seg ${block ? 'seg--block' : ''}`} role="group" aria-label={label}>
+        <div className={`seg ${block ? 'seg--block' : ''}`} role={grouped && !label ? undefined : 'group'} aria-label={label}>
             {options.map((option) => (
                 <button
                     key={option.value}
@@ -103,41 +108,101 @@ export function Switch({ checked, onChange, children, disabled }: { checked: boo
     );
 }
 
+type ControlProps = { id?: string; 'aria-label'?: string; 'aria-labelledby'?: string; 'aria-describedby'?: string };
+
+/** A form control that a <label> can point to and that has no name of its own yet. */
+function isControl(child: ReactNode): child is ReactElement<ControlProps> {
+    return isValidElement<ControlProps>(child)
+        && (child.type === 'input' || child.type === 'select' || child.type === 'textarea' || child.type === NameInput)
+        && !child.props['aria-label'] && !child.props['aria-labelledby'];
+}
+
+/**
+ * Label, control and hint. A single input, select or textarea is linked to the label by itself;
+ * anything else (segments, chips, swatches, several inputs) becomes a group named by the label.
+ */
 export function Field({ label, hint, children, htmlFor }: { label: ReactNode; hint?: ReactNode; children: ReactNode; htmlFor?: string }) {
+    const id = useId();
+    const labelId = `${id}label`;
+    const hintId = `${id}hint`;
+    const controls = Children.toArray(children).filter(isControl);
+    const single = controls.length === 1 ? controls[0] : null;
+    const controlId = htmlFor ?? (single ? single.props.id ?? `${id}control` : undefined);
+    const hintNode = hint ? <span className="field__hint" id={hintId}>{hint}</span> : null;
+    if (controlId === undefined) {
+        return (
+            <div className="field" role="group" aria-labelledby={labelId} aria-describedby={hint ? hintId : undefined}>
+                <span className="field__label" id={labelId}>{label}</span>
+                <InFieldGroup.Provider value>{children}</InFieldGroup.Provider>
+                {hintNode}
+            </div>
+        );
+    }
     return (
         <div className="field">
-            <label className="field__label" htmlFor={htmlFor}>{label}</label>
-            {children}
-            {hint ? <span className="field__hint">{hint}</span> : null}
+            <label className="field__label" htmlFor={controlId}>{label}</label>
+            {single ? Children.map(children, (child) => (isControl(child)
+                ? cloneElement(child, {
+                    id: child.props.id ?? controlId,
+                    'aria-describedby': [child.props['aria-describedby'], hint ? hintId : null].filter(Boolean).join(' ') || undefined,
+                })
+                : child)) : children}
+            {hintNode}
         </div>
     );
 }
 
-export function Swatches({ value, colors, onChange, allowCustom = true }: { value?: string; colors: string[]; onChange: (color: string) => void; allowCustom?: boolean }) {
+export function Swatches({ value, colors, onChange, allowCustom = true, label }: { value?: string; colors: string[]; onChange: (color: string) => void; allowCustom?: boolean; label?: string }) {
     const t = useT();
+    const grouped = useContext(InFieldGroup);
+    const custom = value && !colors.some((color) => color.toLowerCase() === value.toLowerCase()) ? value : null;
     return (
-        <div className="swatches">
+        <div className="swatches" role={grouped && !label ? undefined : 'group'} aria-label={label ?? (grouped ? undefined : t('common.color'))}>
             {colors.map((color) => (
                 <button
                     key={color}
                     type="button"
                     className="swatch"
                     style={{ ['--swatch' as string]: color }}
-                    aria-label={color}
+                    aria-label={t(colorName(color))}
+                    title={t(colorName(color))}
+                    data-color={color}
                     aria-pressed={value?.toLowerCase() === color.toLowerCase()}
                     onClick={() => onChange(color)}
                 />
             ))}
             {allowCustom ? (
-                <label className="swatch swatch--custom" aria-label={t('color.custom')} style={value && !colors.includes(value) ? { ['--swatch' as string]: value, background: value } : undefined}>
-                    <span aria-hidden>+</span>
-                    <input type="color" value={value ?? '#888888'} onChange={(event) => onChange(event.target.value)} />
+                <label className={`swatch swatch--custom ${custom ? 'is-set' : ''}`} title={t('color.custom')} style={custom ? { ['--swatch' as string]: custom, background: custom } : undefined}>
+                    {custom ? null : <span aria-hidden>+</span>}
+                    <input type="color" aria-label={custom ? `${t('color.custom')}: ${t(colorName(custom))}` : t('color.custom')} value={value ?? '#888888'} onChange={(event) => onChange(event.target.value)} />
                 </label>
             ) : null}
         </div>
     );
 }
 
+const CONTROLS = ['input:not([type="hidden"])', 'select', 'textarea', 'button', '[role="radio"]', '[tabindex="0"]'];
+
+/**
+ * Where a freshly opened dialog puts the focus: the marked control, else the first control in the
+ * body that is in view, else the footer. A pure reading dialog focuses its text, so arrows scroll it.
+ */
+function dialogFocusTarget(dialog: HTMLElement): HTMLElement | null {
+    const usable = (scope: string, parts: string[]) => Array.from(dialog.querySelectorAll<HTMLElement>(parts.map((part) => `${scope} ${part}`).join(', ')))
+        .find((element) => element.getClientRects().length > 0 && !element.matches(':disabled') && element.tabIndex >= 0);
+    const body = dialog.querySelector<HTMLElement>('.dialog__body');
+    const marked = usable('', ['[data-autofocus]']);
+    if (marked) {
+        return marked;
+    }
+    const first = usable('.dialog__body', CONTROLS);
+    if (first && body && first.getBoundingClientRect().top < body.getBoundingClientRect().bottom) {
+        return first;
+    }
+    return (first ? null : usable('.dialog__foot', CONTROLS)) ?? body;
+}
+
+/** Modal dialog. Mark the control that should receive focus on opening with `data-autofocus`. */
 export function Dialog({ open, onClose, title, children, footer, wide, labelledBy }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; footer?: ReactNode; wide?: boolean; labelledBy?: string }) {
     const ref = useRef<HTMLDialogElement>(null);
     const pressedBackdrop = useRef(false);
@@ -146,14 +211,23 @@ export function Dialog({ open, onClose, title, children, footer, wide, labelledB
     const t = useT();
     useEffect(() => {
         const dialog = ref.current;
-        if (!dialog) {
+        if (!dialog || !open) {
             return;
         }
-        if (open && !dialog.open) {
+        const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (!dialog.open) {
             dialog.showModal();
-        } else if (!open && dialog.open) {
-            dialog.close();
         }
+        dialogFocusTarget(dialog)?.focus();
+        return () => {
+            if (dialog.open) {
+                dialog.close();
+            }
+            // The browser returns focus itself, except when the dialog was removed from the page while open.
+            if (trigger?.isConnected && (document.activeElement === null || document.activeElement === document.body)) {
+                trigger.focus({ preventScroll: true });
+            }
+        };
     }, [open]);
     return (
         <dialog
@@ -182,7 +256,7 @@ export function Dialog({ open, onClose, title, children, footer, wide, labelledB
                             <X {...ICON} />
                         </IconButton>
                     </div>
-                    <div className="dialog__body">{children}</div>
+                    <div className="dialog__body" tabIndex={-1}>{children}</div>
                     {footer ? <div className="dialog__foot">{footer}</div> : null}
                 </>
             ) : null}
@@ -282,9 +356,12 @@ export function CountUp({ value, format = (n) => String(Math.round(n)) }: { valu
     return <span className="num">{format(display)}</span>;
 }
 
-export function Empty({ children, action }: { children: ReactNode; action?: ReactNode }) {
+/** Empty state: what belongs here, why it helps, and the action that fills it. */
+export function Empty({ children, action, icon, title }: { children: ReactNode; action?: ReactNode; icon?: ReactNode; title?: ReactNode }) {
     return (
         <div className="empty">
+            {icon ? <span className="empty__icon" aria-hidden>{icon}</span> : null}
+            {title ? <p className="empty__title">{title}</p> : null}
             <p>{children}</p>
             {action}
         </div>

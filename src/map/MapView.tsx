@@ -4,9 +4,10 @@ import { MaplibreMap } from './engine';
 import { useProject } from '../core/store/project';
 import { useUi } from '../core/store/ui';
 import { usePrefs } from '../core/store/prefs';
-import { getArea, ensureArea, isBundled } from '../core/areas/store';
+import { focusedPhaseIndex, usePhaseFocus } from '../core/store/phaseFocus';
+import { getArea, ensureArea, isBundled, listAreas } from '../core/areas/store';
 import { areaErrorText } from '../features/areas/areaErrors';
-import { kvGet, kvSet } from '../core/storage/db';
+import { kvGet, kvSet, type AreaRow } from '../core/storage/db';
 import { utmGrid } from '../core/geo/mgrs';
 import type { Camera, Project } from '../core/model/schema';
 import { t } from '../i18n';
@@ -14,65 +15,30 @@ import { toast } from '../core/store/ui';
 import { applyBasemapPalette, baseStyle, EMPTY_FC, setBasemapLabels } from './basemap';
 import { installIconFactory } from './icons';
 import { PALETTES } from './palette';
-import { addPlanLayers, applyPlanPalette, setPlanData, setSourceData } from './planLayers';
-import { buildPlanCollections } from './planFeatures';
+import { addDragLayers, addPlanLayers, applyPlanPalette, hasDragLayers, planDrawn, setDragData, setSourceData } from './planLayers';
+import { buildPlanCollections, type RenderContext } from './planFeatures';
+import { affectsZoneNames, sameDrag, type Drag } from './drag';
+import { fadePlanData, showPlanData } from './phaseFade';
 import { syncImageOverlays } from './images';
 import { installInteraction } from './interaction';
 import { installAlign } from './align';
 import { renderDraft, renderEdit } from './overlays';
+import { installTerrain } from './terrain';
+import { TerrainCredit } from '../features/terrain/TerrainCredit';
+import '../features/terrain/TerrainPanel';
+import { setSnapBase } from './snap';
+import { currentCamera, isPlanReady, mapLocale, mapRef, maySaveView, runReadyCallbacks, setPlanReady, setPlanRenderer } from './ref';
 
-export const mapRef: { current: MlMap | null } = { current: null };
-/** True once plan sources and layers exist. `isStyleLoaded()` is false while big sources parse. */
-let planReady = false;
-
-let viewSaveGuard: (() => boolean) | null = null;
-
-/** MapLibre's own words (canvas label, attribution button) in the app language. */
-export function mapLocale(): Record<string, string> {
-    return { 'Map.Title': t('map.title'), 'AttributionControl.ToggleAttribution': t('map.toggleAttribution') };
-}
-
-/** Lets a feature veto remembering the camera (e.g. while it follows the own GPS position). */
-export function setViewSaveGuard(guard: (() => boolean) | null) {
-    viewSaveGuard = guard;
-}
-
-export function isPlanReady(): boolean {
-    return planReady && mapRef.current !== null;
-}
-const readyCallbacks = new Set<(map: MlMap) => void>();
-
-/** Run `fn` once the workspace map is loaded (immediately if it already is). */
-export function whenMapReady(fn: (map: MlMap) => void): () => void {
-    const map = mapRef.current;
-    if (map && planReady) {
-        fn(map);
-        return () => undefined;
-    }
-    readyCallbacks.add(fn);
-    return () => {
-        readyCallbacks.delete(fn);
-    };
-}
+// Everything outside the map takes these from `ref.ts`; kept here for the views that load with the map anyway.
+export { currentCamera, flyTo, mapRef, setViewSaveGuard, whenMapReady } from './ref';
 
 export function glyphUrl(): string {
     return `${window.location.origin}/glyphs/{fontstack}/{range}.pbf`;
 }
 
-export function currentCamera(map: MlMap): Camera {
-    const c = map.getCenter();
-    return { center: [c.lng, c.lat], zoom: map.getZoom(), bearing: map.getBearing() };
-}
-
-export function flyTo(camera: Partial<Camera> & { center: [number, number] }, instant = false) {
-    const map = mapRef.current;
-    if (!map) {
-        return;
-    }
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    map.easeTo({ center: camera.center, zoom: camera.zoom ?? map.getZoom(), bearing: camera.bearing ?? map.getBearing(), duration: instant || reduce ? 0 : 650, easing: (x) => 1 - Math.pow(1 - x, 4) });
-}
-
+let shownPhaseId: string | null = null;
+/** What the plan sources leave out at the moment, because it is being dragged. */
+let drag: Drag | null = null;
 let scheduled = 0;
 function schedulePlanRender() {
     if (scheduled) {
@@ -84,18 +50,20 @@ function schedulePlanRender() {
     });
 }
 
-export function renderPlan() {
+function renderPlan() {
     const map = mapRef.current;
     const project = useProject.getState().project;
-    if (!map || !planReady || !project) {
+    if (!map || !isPlanReady() || !project) {
         return;
     }
     const ui = useUi.getState();
     const prefs = usePrefs.getState();
     const phase = ui.mode === 'briefing' && project.phases.length > 0 ? project.phases[Math.min(ui.phaseIndex, project.phases.length - 1)] : null;
     const override = ui.override;
-    const view = override ? { ...project, elements: project.elements.map((e) => (e.id === override.id ? override : e)) } : project;
-    const collections = buildPlanCollections(view, {
+    const group = ui.groupOverride;
+    const moving = new Map((override ? [override] : group?.elements ?? []).map((e) => [e.id, e]));
+    const movingInk = new Map((group?.strokes ?? []).map((s) => [s.id, s]));
+    const ctx: RenderContext = {
         mode: ui.mode,
         phaseId: phase?.id ?? null,
         streamer: ui.streamer,
@@ -103,17 +71,56 @@ export function renderPlan() {
         bearingUnit: prefs.bearingUnit,
         briefingInk: ui.briefingInk,
         streamerInk: ui.streamerInk,
-    }, project.settings.unitScale, project.settings.legLabels);
-    setPlanData(map, collections);
+        appearance: prefs.appearance,
+        northRef: prefs.northRef,
+        focusPhaseId: focusedPhaseIndex(project) >= 0 ? usePhaseFocus.getState().phaseId : null,
+    };
+    const { unitScale, legLabels } = project.settings;
+    const elements = [...moving.values()];
+    if (moving.size + movingInk.size > 0 && hasDragLayers(map) && !affectsZoneNames(elements, project)) {
+        // Only what moves is parsed again on every move. The plan itself leaves it out once, at the start.
+        const now: Drag = { project, ui, prefs, focusPhaseId: ctx.focusPhaseId ?? null, ids: [...moving.keys(), ...movingInk.keys()] };
+        setDragData(map, buildPlanCollections({ ...project, elements, drawings: [...movingInk.values()] }, { ...ctx, briefingInk: [], streamerInk: [], namedFrom: project }, unitScale, legLabels));
+        if (!drag || !sameDrag(drag, now)) {
+            void showPlanData(map, buildPlanCollections({ ...project, drawings: project.drawings.filter((stroke) => !movingInk.has(stroke.id)) }, { ...ctx, hideIds: new Set(moving.keys()) }, unitScale, legLabels));
+            void syncImageOverlays(map, project.images, ui.streamer === 'public');
+            setBasemapLabels(map, project.settings.basemapLabels);
+            drag = now;
+        }
+        shownPhaseId = phase?.id ?? null;
+        renderEdit(map);
+        return;
+    }
+    const view = moving.size + movingInk.size > 0
+        ? { ...project, elements: project.elements.map((e) => moving.get(e.id) ?? e), drawings: project.drawings.map((s) => movingInk.get(s.id) ?? s) }
+        : project;
+    const collections = buildPlanCollections(view, ctx, unitScale, legLabels);
+    // Between two phases of a running briefing the change is shown, not just the result.
+    const fade = phase !== null && shownPhaseId !== null && phase.id !== shownPhaseId && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    shownPhaseId = phase?.id ?? null;
+    const dropped = drag !== null;
+    drag = null;
+    // Right after a drag the plan sources lack what was dragged: put it back, never fade it in.
+    const shown = (fade && !dropped ? fadePlanData : showPlanData)(map, collections);
+    if (dropped) {
+        // Until the plan is parsed, the dragged objects stay where they were dropped.
+        void planDrawn(map, shown).then(() => {
+            if (!drag && mapRef.current === map) {
+                setDragData(map, null);
+            }
+        });
+    }
     renderEdit(map);
     void syncImageOverlays(map, project.images, ui.streamer === 'public');
     setBasemapLabels(map, project.settings.basemapLabels);
 }
 
+setPlanRenderer(renderPlan);
+
 export function renderGrid() {
     const map = mapRef.current;
     const project = useProject.getState().project;
-    if (!map || !planReady) {
+    if (!map || !isPlanReady()) {
         return;
     }
     const grid = project?.settings.grid ?? 'off';
@@ -130,6 +137,31 @@ export function renderGrid() {
 }
 
 let loadedAreaId: string | null | undefined;
+/** When the base map on screen was stored on this device; `null` while none is shown. */
+let shownAreaFrom: string | null = null;
+
+function showArea(map: MlMap, row: AreaRow) {
+    setSourceData(map, 'osm', row.data);
+    setSnapBase(row.data);
+    shownAreaFrom = row.meta.installedAt ?? '';
+}
+
+/** The base map of the open plan arrived later (downloaded, imported, restored): show it, where the map is. */
+async function showArrivedArea() {
+    const areaId = useProject.getState().project?.areaId;
+    const map = mapRef.current;
+    if (!map || !isPlanReady() || !areaId || areaId !== loadedAreaId) {
+        return;
+    }
+    const meta = (await listAreas()).find((area) => area.id === areaId);
+    if (!meta || (meta.installedAt ?? '') === shownAreaFrom) {
+        return;
+    }
+    const row = await getArea(areaId);
+    if (row && mapRef.current === map && useProject.getState().project?.areaId === areaId && (row.meta.installedAt ?? '') !== shownAreaFrom) {
+        showArea(map, row);
+    }
+}
 
 async function loadArea(project: Project, fit: boolean) {
     const map = mapRef.current;
@@ -140,6 +172,8 @@ async function loadArea(project: Project, fit: boolean) {
         return;
     }
     loadedAreaId = project.areaId;
+    shownAreaFrom = null;
+    setSnapBase(null);
     if (!project.areaId) {
         setSourceData(map, 'osm', EMPTY_FC);
         return;
@@ -166,7 +200,7 @@ async function loadArea(project: Project, fit: boolean) {
     if (!row || mapRef.current !== map || useProject.getState().project?.areaId !== project.areaId) {
         return;
     }
-    setSourceData(map, 'osm', row.data);
+    showArea(map, row);
     if (fit) {
         const [w, s, e, n] = row.meta.bounds;
         map.fitBounds([[w, s], [e, n]], { padding: 40, duration: 0 });
@@ -208,30 +242,32 @@ export function MapView() {
         map.touchZoomRotate.enableRotation();
         map.keyboard.disable();
         mapRef.current = map;
-        planReady = false;
+        setPlanReady(false);
+        shownPhaseId = null;
+        drag = null;
         loadedAreaId = undefined;
         installIconFactory(map);
         updateRedFilter(element);
 
         let disposed = false;
+        let dragLayersTimer = 0;
         let stopInteraction: (() => void) | null = null;
         map.on('load', async () => {
             if (disposed || mapRef.current !== map) {
                 return;
             }
             addPlanLayers(map, palette);
-            planReady = true;
+            setPlanReady(true);
             const stopTools = installInteraction(map);
             const stopAlign = installAlign(map);
+            const stopTerrain = installTerrain(map);
             stopInteraction = () => {
                 stopTools();
                 stopAlign();
+                stopTerrain();
             };
             renderPlan();
-            for (const fn of readyCallbacks) {
-                fn(map);
-            }
-            readyCallbacks.clear();
+            runReadyCallbacks(map);
             const current = useProject.getState().project;
             if (current) {
                 const saved = await kvGet<Camera | null>(`view:${current.id}`, null);
@@ -248,6 +284,7 @@ export function MapView() {
             }
             renderPlan();
             renderGrid();
+            dragLayersTimer = window.setTimeout(() => addDragLayers(map, PALETTES[usePrefs.getState().appearance]), 600);
         });
 
         let saveTimer = 0;
@@ -255,10 +292,10 @@ export function MapView() {
             renderGrid();
             const current = useProject.getState().project;
             window.clearTimeout(saveTimer);
-            if (current && (viewSaveGuard?.() ?? true)) {
+            if (current && maySaveView()) {
                 saveTimer = window.setTimeout(() => {
                     // Checked again when it runs: a follow may have started in the meantime.
-                    if (viewSaveGuard?.() ?? true) {
+                    if (maySaveView()) {
                         void kvSet(`view:${current.id}`, currentCamera(map));
                     }
                 }, 400);
@@ -283,21 +320,22 @@ export function MapView() {
         });
         const unsubUi = useUi.subscribe((state, prev) => {
             if (state.selection !== prev.selection || state.mode !== prev.mode || state.phaseIndex !== prev.phaseIndex || state.streamer !== prev.streamer
-                || state.briefingInk !== prev.briefingInk || state.streamerInk !== prev.streamerInk || state.override !== prev.override) {
+                || state.briefingInk !== prev.briefingInk || state.streamerInk !== prev.streamerInk || state.override !== prev.override || state.groupOverride !== prev.groupOverride) {
                 schedulePlanRender();
             }
-            if ((state.draft !== prev.draft || state.measure !== prev.measure || state.zoneShape !== prev.zoneShape) && planReady) {
+            if ((state.draft !== prev.draft || state.measure !== prev.measure || state.zoneShape !== prev.zoneShape) && isPlanReady()) {
                 renderDraft(map);
             }
-            if ((state.tool !== prev.tool || state.imageEditId !== prev.imageEditId) && planReady) {
+            if ((state.tool !== prev.tool || state.imageEditId !== prev.imageEditId) && isPlanReady()) {
                 renderEdit(map);
             }
-            if (state.streamer !== prev.streamer && planReady) {
+            if (state.streamer !== prev.streamer && isPlanReady()) {
                 renderGrid();
                 renderDraft(map);
                 renderEdit(map);
             }
         });
+        const unsubFocus = usePhaseFocus.subscribe(schedulePlanRender);
         const unsubPrefs = usePrefs.subscribe((state, prev) => {
             if (state.locale !== prev.locale) {
                 map.getCanvas().setAttribute('aria-label', t('map.title'));
@@ -310,10 +348,13 @@ export function MapView() {
             if (state.appearance !== prev.appearance || state.redMapFilter !== prev.redMapFilter) {
                 updateRedFilter(element);
             }
-            if (state.bearingUnit !== prev.bearingUnit) {
+            if (state.bearingUnit !== prev.bearingUnit || state.northRef !== prev.northRef || state.appearance !== prev.appearance || state.locale !== prev.locale) {
                 schedulePlanRender();
             }
         });
+
+        const onLibrary = () => void showArrivedArea().catch((error: unknown) => console.warn('base map not shown', error));
+        window.addEventListener('as-tac:library-changed', onLibrary);
 
         const resize = new ResizeObserver(() => map.resize());
         resize.observe(element);
@@ -324,17 +365,25 @@ export function MapView() {
             unsubProject();
             unsubUi();
             unsubPrefs();
+            unsubFocus();
+            window.removeEventListener('as-tac:library-changed', onLibrary);
             resize.disconnect();
             window.clearTimeout(saveTimer);
+            window.clearTimeout(dragLayersTimer);
             map.remove();
             if (mapRef.current === map) {
                 mapRef.current = null;
-                planReady = false;
+                setPlanReady(false);
             }
         };
     }, []);
 
-    return <div ref={container} className="map" data-testid="map" />;
+    return (
+        <>
+            <div ref={container} className="map" data-testid="map" />
+            <TerrainCredit />
+        </>
+    );
 }
 
 // Test hook for the browser suites: the current camera only.

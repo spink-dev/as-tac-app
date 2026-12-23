@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 import { useT } from '../../i18n';
-import { useUi, type PanelId, type ToolId } from '../../core/store/ui';
+import { setSnap, useUi, type ToolId } from '../../core/store/ui';
 import { useProject } from '../../core/store/project';
 import { usePrefs } from '../../core/store/prefs';
-import { armTool, cycleAppearance, cycleStreamer, typeLabel } from '../../core/actions';
+import { armTool, cycleAppearance, cycleStreamer, pasteAt, selectAll, typeLabel } from '../../core/actions';
 import { shortcutHint } from '../../core/shortcuts/registry';
 import { elementAnchor, elementTitle, teamMap } from '../../map/planFeatures';
 import { flyTo } from '../../map/MapView';
+import { mapCenter } from '../../map/interaction';
+import { PANELS } from '../panels/registry';
+import { focusMap } from './focus';
 import { setMode } from './modes';
 import { showDialog } from '../../core/store/dialogs';
 import { closeProject } from '../../core/store/route';
@@ -22,6 +25,24 @@ interface Item {
 }
 
 /** ⌘K: find any object, tool or action by typing. */
+/** Whole name first, then its beginning, then the beginning of a word: «Gelände» is the panel, not «814 Testgelände». */
+export function bestFirst<T extends { label: string; meta?: string }>(items: T[], q: string): T[] {
+    const rank = ({ label, meta }: T): number => {
+        const name = label.toLowerCase();
+        if (name === q) {
+            return 0;
+        }
+        if (name.startsWith(q)) {
+            return 1;
+        }
+        if (name.split(/[\s·:/(-]+/).some((word) => word.startsWith(q))) {
+            return 2;
+        }
+        return name.includes(q) ? 3 : `${name} ${(meta ?? '').toLowerCase()}`.includes(q) ? 4 : 5;
+    };
+    return items.map((item) => ({ item, rank: rank(item) })).filter((entry) => entry.rank < 5).sort((a, b) => a.rank - b.rank).map((entry) => entry.item);
+}
+
 export function CommandPalette() {
     const t = useT();
     const open = useUi((state) => state.palette);
@@ -36,16 +57,19 @@ export function CommandPalette() {
         if (!open) {
             return;
         }
-        setQuery('');
-        setActive(0);
         // Restore focus to where it was (e.g. the toolbar button) when the palette closes.
         const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         // Focus right away so fast typing after the shortcut isn't lost; rAF covers late mounts.
         input.current?.focus();
         requestAnimationFrame(() => input.current?.focus());
         return () => {
-            if (previous?.isConnected) {
+            // Clear on close: a reopened palette must be empty in its first frame, before it takes focus.
+            setQuery('');
+            setActive(0);
+            if (previous && previous !== document.body && previous.isConnected) {
                 previous.focus();
+            } else {
+                focusMap();
             }
         };
     }, [open]);
@@ -66,11 +90,20 @@ export function CommandPalette() {
             },
         }));
         const tools: ToolId[] = ['select', 'marker', 'route', 'zone', 'text', 'draw', 'erase', 'bearing', 'measure'];
-        const panels: PanelId[] = ['layers', 'teams', 'phases', 'maps', 'share', 'live', 'settings', 'log'];
         const actions: Item[] = [
             ...tools.map((tool) => ({ id: `tool.${tool}`, label: t(`tool.${tool}`), group: 'actions' as const, hint: shortcutHint(`tool.${tool}`, keybinds), run: () => armTool(tool) })),
             ...(['plan', 'field', 'briefing'] as const).map((mode) => ({ id: `mode.${mode}`, label: t(`mode.${mode}`), group: 'actions' as const, run: () => setMode(mode) })),
-            ...panels.map((panel) => ({ id: `panel.${panel}`, label: t(`panel.${panel}`), group: 'actions' as const, run: () => useUi.getState().set({ panel, sheet: 'half' }) })),
+            ...PANELS.filter(({ id }) => id !== 'inspector').map(({ id, label }) => ({ id: `panel.${id}`, label: t(label), group: 'actions' as const, run: () => useUi.getState().set({ panel: id, sheet: 'half' }) })),
+            { id: 'selectAll', label: t('ws.selectAll'), group: 'actions', hint: shortcutHint('edit.selectAll', keybinds), run: () => selectAll() },
+            {
+                id: 'paste', label: t('ws.paste'), group: 'actions', hint: shortcutHint('edit.paste', keybinds), run: () => {
+                    const center = mapCenter();
+                    if (center) {
+                        pasteAt(center);
+                    }
+                },
+            },
+            { id: 'snap', label: t('ws.snap'), group: 'actions', hint: shortcutHint('edit.snap', keybinds), run: () => setSnap(!useUi.getState().snap) },
             { id: 'appearance', label: t('appearance.toggle'), group: 'actions', hint: shortcutHint('view.appearance', keybinds), run: () => cycleAppearance() },
             { id: 'streamer', label: t('streamer.title'), group: 'actions', hint: shortcutHint('view.streamer', keybinds), run: () => cycleStreamer() },
             { id: 'shortcuts', label: t('shortcuts.title'), group: 'actions', run: () => showDialog('shortcuts') },
@@ -87,8 +120,7 @@ export function CommandPalette() {
 
     const results = useMemo(() => {
         const q = query.trim().toLowerCase();
-        const filtered = q ? items.filter((item) => `${item.label} ${item.meta ?? ''}`.toLowerCase().includes(q)) : items.filter((item) => item.group === 'actions');
-        return filtered.slice(0, 40);
+        return (q ? bestFirst(items, q) : items.filter((item) => item.group === 'actions')).slice(0, 40);
     }, [items, query]);
 
     if (!open) {
@@ -98,6 +130,10 @@ export function CommandPalette() {
         if (item) {
             close();
             item.run();
+            if (item.group === 'objects' || item.id.startsWith('tool.')) {
+                // The arrow keys and Enter now act on what was chosen.
+                requestAnimationFrame(() => focusMap());
+            }
         }
     };
     return (
@@ -139,6 +175,8 @@ export function CommandPalette() {
                                 setActive((i) => Math.max(0, i - 1));
                                 event.preventDefault();
                             } else if (event.key === 'Enter') {
+                                // Otherwise the same key press also triggers the button that gets the focus back.
+                                event.preventDefault();
                                 run(results[active]);
                             } else if (event.key === 'Escape') {
                                 close();

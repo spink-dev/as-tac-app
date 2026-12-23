@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Plus } from 'lucide-react';
+import { BookOpen, Plus } from 'lucide-react';
 import { formatTime, useT } from '../../i18n';
 import { usePrefs } from '../../core/store/prefs';
 import { useProject } from '../../core/store/project';
@@ -43,7 +43,7 @@ export function LogPanel() {
                 </form>
             ) : null}
             {canLog() && mode === 'field' ? <p className="field__hint">{t('log.fieldHint')}</p> : null}
-            {entries.length === 0 ? <Empty>{t('log.empty')}</Empty> : (
+            {entries.length === 0 ? <Empty icon={<BookOpen size={20} strokeWidth={1.75} />} title={t('log.emptyTitle')}>{t('log.empty')}</Empty> : (
                 <ol className="log-list">
                     {entries.map((entry) => {
                         const element = project.elements.find((e) => e.id === entry.elementId);
@@ -55,7 +55,7 @@ export function LogPanel() {
                                     {team ? <span className="dot" style={{ ['--dot' as string]: team.color }} /> : null}
                                     {entry.text}
                                     {element ? (
-                                        <button type="button" className="link-btn" onClick={() => {
+                                        <button type="button" className="link-btn" aria-label={element.label ? undefined : t('inspector.zoomTo')} title={t('inspector.zoomTo')} onClick={() => {
                                             flyTo({ center: elementAnchor(element) });
                                             useUi.getState().select([element.id]);
                                         }}>{element.label ?? '↗'}</button>

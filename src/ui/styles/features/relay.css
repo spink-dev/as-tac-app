@@ -1,0 +1,362 @@
+/* Loaded after app.css. Colours only through the tokens in tokens.css. */
+/* The code itself: black on white, by day and in the dark. In red light the paper glows red, so
+   the eyes stay adapted; never inverted, many scanners cannot read light dots on dark. */
+.relay {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+}
+
+.relay-show {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-2);
+}
+
+.relay-code {
+    width: min(100%, 50dvh);
+    aspect-ratio: 1;
+    border-radius: var(--r-md);
+    overflow: hidden;
+    background: white;
+    color: black;
+}
+
+[data-appearance='red'] .relay-code:not([data-white]) {
+    background: var(--ink);
+}
+
+.relay-code[data-round] {
+    border-radius: 50%;
+}
+
+.relay-code[data-round] canvas {
+    image-rendering: auto;
+}
+
+.relay-modes {
+    display: grid;
+    justify-items: center;
+    gap: var(--sp-1);
+    text-align: center;
+}
+
+.relay-wall {
+    width: 100vw;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: white;
+}
+
+/* White up to the edges: the code needs a light margin. */
+.relay-wall__area {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+    background: white;
+}
+
+.relay-wall canvas {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+}
+
+.relay-wall__bar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-3);
+    padding: var(--sp-1);
+}
+
+.relay-code canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    image-rendering: pixelated;
+}
+
+.relay-advice {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    font-size: var(--fs-sm);
+}
+
+.relay-advice svg {
+    flex: none;
+    color: var(--accent);
+}
+
+.relay-facts {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow-wrap: anywhere;
+}
+
+.relay-facts strong {
+    font-size: var(--fs-lg);
+}
+
+.relay-signer {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+}
+
+.relay-headline {
+    font-size: var(--fs-lg);
+    font-weight: 650;
+}
+
+.relay-print {
+    font-size: var(--fs-xl);
+    font-weight: 650;
+    letter-spacing: 0.04em;
+}
+
+.relay-verdict {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: var(--fs-xl);
+}
+
+.relay-verdict svg {
+    flex: none;
+}
+
+.relay-verdict--ok svg {
+    color: var(--ok);
+}
+
+.relay-verdict--warn svg {
+    color: var(--warn);
+}
+
+.relay-verdict--danger svg {
+    color: var(--danger);
+}
+
+.relay-changes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-4);
+    border-radius: var(--r-md);
+    background: var(--surface-2);
+}
+
+.relay-changes ul,
+.relay-admins {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    overflow-wrap: anywhere;
+}
+
+.relay-admins li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+}
+
+/* Large targets at the bottom edge, where a thumb reaches in a glove. */
+.relay-actions {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+}
+
+.relay-actions .btn {
+    min-height: calc(var(--tap) + 8px);
+    white-space: normal;
+}
+
+.relay-more {
+    border-top: 1px solid var(--line);
+    padding-top: var(--sp-2);
+}
+
+.relay-more summary {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: var(--tap);
+    font-weight: 650;
+    cursor: pointer;
+}
+
+.relay-idle {
+    display: grid;
+    place-items: center;
+    padding: var(--sp-6);
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--r-md);
+    color: var(--ink-3);
+}
+
+.relay-scan {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+}
+
+.relay-finder {
+    align-self: center;
+    width: min(100%, 60dvh);
+    aspect-ratio: 1;
+    overflow: hidden;
+    border: 3px solid var(--line-strong);
+    border-radius: var(--r-lg);
+    background: var(--surface-3);
+    transition: border-color var(--dur-2) var(--ease-out);
+}
+
+.relay-finder[data-found] {
+    border-color: var(--ok);
+}
+
+.relay-finder video {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.relay-finder[data-wide] video {
+    object-fit: contain;
+}
+
+/* The camera picture is the only bright thing on screen: keep it red like everything else. */
+[data-appearance='red'] .relay-finder {
+    position: relative;
+}
+
+[data-appearance='red'] .relay-finder video {
+    filter: grayscale(1) brightness(0.6);
+}
+
+[data-appearance='red'] .relay-finder::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: var(--danger);
+    mix-blend-mode: multiply;
+}
+
+.relay-status {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-4);
+    min-height: 104px;
+}
+
+.relay-ring {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 96px;
+    height: 96px;
+    font-size: var(--fs-xl);
+    font-weight: 650;
+}
+
+.relay-ring svg {
+    position: absolute;
+    inset: 0;
+    transform: rotate(-90deg);
+}
+
+.relay-ring circle {
+    fill: none;
+    stroke: var(--surface-3);
+    stroke-width: 8;
+}
+
+.relay-ring circle + circle {
+    stroke: var(--accent);
+    transition: stroke-dashoffset var(--dur-2) linear;
+}
+
+/* Phones: the whole screen for the code. */
+@media (max-width: 640px), (max-height: 520px) {
+    .dialog:has(.relay) {
+        width: 100vw;
+        max-width: 100vw;
+        height: 100dvh;
+        max-height: 100dvh;
+        border: 0;
+        border-radius: 0;
+        padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+    }
+
+    .dialog:has(.relay) .dialog__body {
+        flex: 1;
+        padding: var(--sp-3);
+    }
+
+    .relay {
+        flex: 1;
+    }
+
+    .relay-actions {
+        margin-top: auto;
+    }
+
+    .relay .stack:has(> .relay-actions) {
+        flex: 1;
+    }
+}
+
+/* Lying on its side: code or camera left, words right. */
+@media (max-height: 520px) and (orientation: landscape) {
+    .relay-scan,
+    .relay:has(> .relay-show) {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: start;
+        gap: var(--sp-3) var(--sp-5);
+    }
+
+    .relay-finder {
+        width: calc(100dvh - 90px);
+    }
+
+    /* Its advice and buttons join the words on the right, in view. */
+    .relay-show {
+        display: contents;
+    }
+
+    .relay:has(> .relay-show) > * {
+        grid-column: 2;
+    }
+
+    .relay-code {
+        grid-row: 1 / span 20;
+        grid-column: 1;
+        width: calc(100dvh - 90px);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .relay-ring circle + circle,
+    .relay-finder {
+        transition: none;
+    }
+}

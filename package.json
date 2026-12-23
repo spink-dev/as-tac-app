@@ -2,7 +2,7 @@
   "name": "as-tac-app",
   "private": true,
   "type": "module",
-  "version": "1.0.0-alpha.4",
+  "version": "1.0.0-alpha.6",
   "description": "AS-TAC: offline-first tactical map planning, field navigation and live briefing for airsoft.",
   "engines": {
     "node": ">=22.12.0"
@@ -35,7 +35,8 @@
     "react-dom": "19.3.1",
     "uqr": "0.1.3",
     "zod": "4.6.7",
-    "zustand": "5.1.0"
+    "zustand": "5.1.0",
+    "zxing-wasm": "3.1.9"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.5.8",

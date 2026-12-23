@@ -9,7 +9,7 @@ import { isBundled, listAreas } from '../../core/areas/store';
 import { AreaOptions } from '../areas/AreaCatalog';
 import type { AreaMeta } from '../../core/areas/types';
 import { canEdit, toastUndoable } from '../../core/actions';
-import { addImageMap, boundCount, removeImage } from '../../core/images';
+import { addImageMap, alignmentQuality, boundCount, formatError, removeImage, startAligning } from '../../core/images';
 import { pickFile } from '../../core/files/save';
 import { mapRef } from '../../map/MapView';
 import { assetState, assetUrl, onAssetStored } from '../../core/storage/assets';
@@ -82,6 +82,25 @@ export async function pickAndAddImage() {
     }
 }
 
+/** One line on how far an image map can be trusted. */
+function Accuracy({ image }: { image: ImageOverlay }) {
+    const t = useT();
+    if (!image.fit || image.fit.method === 'manual') {
+        return <>{image.controlPoints?.length === 1 ? t('geo.oneLeft') : t('maps.unaligned')}</>;
+    }
+    const quality = alignmentQuality(image);
+    if (quality.rmsM === null) {
+        return <>{image.controlPoints?.length === 2 ? t('geo.exactFit') : t('geo.unmeasured')}</>;
+    }
+    const rms = formatError(quality.rmsM);
+    const max = formatError(quality.maxM ?? quality.rmsM);
+    return (
+        <span className={`fit-line fit-line--${quality.tone}`} title={t('geo.errorTitle', { rms, max })}>
+            {t('maps.fitQuality', { rms, max })}{quality.narrow ? ` · ${t('geo.narrowShort')}` : ''}
+        </span>
+    );
+}
+
 export function MapsPanel() {
     const t = useT();
     const project = useProject((state) => state.project);
@@ -136,9 +155,7 @@ export function MapsPanel() {
                             <div className="list-row__main">
                                 <span className="list-row__title">{image.name}</span>
                                 <span className="list-row__meta">
-                                    {image.fit?.method === 'manual' || !image.fit
-                                        ? t('maps.unaligned')
-                                        : t('maps.fitQuality', { rms: String(image.fit.rmsM ?? '–'), max: String(image.fit.maxM ?? '–') })}
+                                    <Accuracy image={image} />
                                     {boundCount(project, image.id) > 0 ? ` · ⌖ ${boundCount(project, image.id)}` : ''}
                                 </span>
                                 <input type="range" className="range image-row__opacity" aria-label={t('common.opacity')} min={10} max={100} value={Math.round(image.opacity * 100)} disabled={!editable}
@@ -150,7 +167,7 @@ export function MapsPanel() {
                                 </IconButton>
                                 {editable ? (
                                     <>
-                                        <IconButton small label={image.locked ? t('align.locked') : t('maps.align')} pressed={editing === image.id} disabled={Boolean(image.locked) && editing !== image.id} onClick={() => useUi.getState().set({ imageEditId: editing === image.id ? null : image.id, tool: 'select', selection: [] })}>
+                                        <IconButton small label={image.locked ? t('align.locked') : t('maps.align')} pressed={editing === image.id} disabled={Boolean(image.locked) && editing !== image.id} onClick={() => (editing === image.id ? useUi.getState().set({ imageEditId: null }) : startAligning(image.id))}>
                                             <Crosshair size={16} />
                                         </IconButton>
                                         <IconButton small label={image.locked ? t('common.unlock') : t('common.lock')} pressed={Boolean(image.locked)} onClick={() => patchImage(image.id, { locked: !image.locked || undefined }, `img-lock:${image.id}`)}>

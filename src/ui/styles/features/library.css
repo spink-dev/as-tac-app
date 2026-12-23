@@ -1,0 +1,824 @@
+/* Loaded after app.css. Colours only through the tokens in tokens.css. */
+
+/* ---------- Map previews ---------- */
+.preview {
+    position: relative;
+    display: block;
+    overflow: hidden;
+    background: var(--surface-3);
+}
+
+.preview canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    transition: opacity var(--dur-3) var(--ease-out);
+}
+
+.preview.is-ready canvas {
+    opacity: 1;
+}
+
+.preview.map--red canvas {
+    filter: url('#red-light');
+}
+
+/* Printed on the sheet like on a paper map: scale at the left, source at the right. */
+.preview__scale,
+.preview__credit {
+    position: absolute;
+    bottom: var(--sp-2);
+    padding: 2px 6px;
+    border-radius: var(--r-xs);
+    background: var(--hud);
+    color: var(--ink-2);
+    font-size: var(--fs-xs);
+    line-height: 1.4;
+}
+
+.preview__scale {
+    left: var(--sp-2);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.preview__bar {
+    height: 5px;
+    border: 1.5px solid currentColor;
+    border-top: 0;
+}
+
+.preview__credit {
+    right: var(--sp-2);
+}
+
+/* ---------- Start screen ---------- */
+.lib__inner {
+    max-width: 1240px;
+    gap: var(--sp-5);
+}
+
+.lib__tabs {
+    display: none;
+}
+
+.lib__plans {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+    min-width: 0;
+}
+
+.lib__plans > .lib__h {
+    margin: var(--sp-2) 0 calc(-1 * var(--sp-1));
+}
+
+.lib__loading {
+    aspect-ratio: 5 / 3;
+    max-height: 52vh;
+}
+
+.plan-hero,
+.lib__empty {
+    display: block;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+}
+
+.plan-hero__map {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: calc(var(--r-lg) - 1px) calc(var(--r-lg) - 1px) 0 0;
+    overflow: hidden;
+    background: none;
+    cursor: pointer;
+}
+
+.preview--large {
+    /* About the shape of a field, so the map fills it. */
+    width: 100%;
+    aspect-ratio: 5 / 3;
+    max-height: 52vh;
+}
+
+.lib__empty-map {
+    border-bottom: 1px solid var(--line);
+    border-radius: calc(var(--r-lg) - 1px) calc(var(--r-lg) - 1px) 0 0;
+}
+
+.lib__empty-text {
+    display: grid;
+    gap: var(--sp-3);
+    padding: var(--sp-5);
+}
+
+.lib__empty-text h2 {
+    font-size: var(--fs-xl);
+}
+
+.plan-hero__bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-4);
+    padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-5);
+}
+
+.plan-hero__text {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: var(--sp-1);
+}
+
+.plan-hero__title {
+    font-size: var(--fs-xl);
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+}
+
+.plan-hero__state,
+.plan-item__badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1) var(--sp-3);
+}
+
+.plan-hero__do {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+}
+
+.plan-hero__do .btn--primary {
+    min-width: 132px;
+}
+
+/* Facts wrap as whole pieces, so a date is never cut. */
+.plan-item__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--sp-3);
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--fs-sm);
+    line-height: 1.45;
+}
+
+.map-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--ink-3);
+    font-size: var(--fs-sm);
+}
+
+.map-state--ok svg {
+    color: var(--ok);
+}
+
+.map-state--warn {
+    color: var(--warn);
+}
+
+.plan-item__rename {
+    display: flex;
+    gap: var(--sp-2);
+}
+
+.plan-item__rename .input {
+    flex: 1;
+    min-width: 0;
+}
+
+.lib__tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2) var(--sp-3);
+    align-items: center;
+}
+
+.lib__tools .lib-search {
+    flex: 1 1 220px;
+}
+
+.lib-search {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.lib-search svg {
+    position: absolute;
+    left: var(--sp-3);
+    color: var(--ink-3);
+    pointer-events: none;
+}
+
+.lib-search .input {
+    width: 100%;
+    padding-inline-start: calc(var(--sp-3) * 2 + 18px);
+}
+
+.plan-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
+    gap: var(--sp-4);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.plan-card {
+    position: relative;
+    display: flex;
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+    transition: border-color var(--dur-1) var(--ease-out);
+}
+
+.plan-card__open {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+    border: 0;
+    border-radius: inherit;
+    background: none;
+    text-align: left;
+}
+
+.plan-card__map {
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    border-bottom: 1px solid var(--line);
+    border-radius: calc(var(--r-lg) - 1px) calc(var(--r-lg) - 1px) 0 0;
+}
+
+.plan-card__text {
+    display: grid;
+    gap: 2px;
+    padding: var(--sp-3) var(--sp-4) var(--sp-4);
+}
+
+.plan-card__title {
+    padding-inline-end: var(--tap);
+    font-weight: 650;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+
+.plan-card > .row-menu {
+    position: absolute;
+    right: var(--sp-1);
+    bottom: var(--sp-1);
+}
+
+.row-menu {
+    position: relative;
+}
+
+.row-menu .menu {
+    min-width: 230px;
+}
+
+.menu--above {
+    top: auto;
+    bottom: calc(100% + 4px);
+    transform-origin: bottom right;
+}
+
+.area-row__map {
+    flex: none;
+    width: 56px;
+    height: 48px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+}
+
+.shelf .list-row__title,
+.shelf .list-row__meta {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.shelf__elsewhere {
+    display: grid;
+    justify-items: start;
+    gap: var(--sp-2);
+}
+
+@media (hover: hover) {
+    .plan-card:hover {
+        border-color: var(--line-strong);
+    }
+
+    .plan-card__open:hover,
+    .plan-hero__map:hover {
+        background: none;
+    }
+}
+
+@media (max-width: 860px) {
+    .lib__tabs {
+        display: block;
+    }
+
+    .lib__grid[data-tab='plans'] .shelf,
+    .lib__grid[data-tab='areas'] .lib__plans {
+        display: none;
+    }
+}
+
+@media (max-width: 560px) {
+    .plan-hero__bar {
+        flex-direction: column;
+        align-items: stretch;
+        gap: var(--sp-3);
+        padding: var(--sp-4);
+    }
+
+    .plan-hero__do .btn--primary {
+        flex: 1;
+    }
+
+    .plan-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--sp-3);
+    }
+
+    .plan-card__open {
+        flex-direction: row;
+    }
+
+    .plan-card__map {
+        flex: none;
+        width: 112px;
+        aspect-ratio: auto;
+        min-height: 104px;
+        border-right: 1px solid var(--line);
+        border-bottom: 0;
+        border-radius: calc(var(--r-lg) - 1px) 0 0 calc(var(--r-lg) - 1px);
+    }
+
+    .plan-card__text {
+        flex: 1;
+        min-width: 0;
+        align-content: center;
+        padding: var(--sp-3);
+        padding-inline-end: calc(var(--tap) + var(--sp-1));
+    }
+
+    .plan-card__title {
+        padding-inline-end: 0;
+    }
+
+    .plan-card > .row-menu {
+        top: var(--sp-1);
+        bottom: auto;
+    }
+}
+
+/* Save safety (features/share/SaveSafety.tsx): below the top bar, above panels, never over a dialog. */
+.save-banner {
+    position: fixed;
+    top: calc(var(--safe-top, 0px) + 72px);
+    left: 50%;
+    z-index: var(--z-popover);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2) var(--sp-3);
+    width: max-content;
+    max-width: min(720px, calc(100vw - 24px));
+    padding: var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--shadow-2);
+    font-size: var(--fs-sm);
+    transform: translateX(-50%);
+}
+
+.save-banner--danger {
+    border-color: var(--danger);
+    background: var(--danger-weak);
+}
+
+.save-banner > svg {
+    flex: none;
+}
+
+.save-banner--danger > svg {
+    color: var(--danger);
+}
+
+.save-banner__text {
+    display: grid;
+    flex: 1 1 240px;
+    gap: 2px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.save-banner__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+}
+
+/* Between the tool rail and the map controls, so the open panel stays readable. */
+@media (min-width: 901px) {
+    .save-banner {
+        left: 64px;
+        max-width: min(720px, calc(100vw - 520px));
+        transform: none;
+    }
+}
+
+@media (max-height: 480px) {
+    .save-banner {
+        top: calc(var(--safe-top, 0px) + 68px);
+        padding: var(--sp-2) var(--sp-3);
+    }
+}
+
+/* Phone held sideways: beside the two-column tool rail. */
+@media (max-height: 480px) and (min-width: 640px) {
+    .save-banner {
+        left: calc(var(--safe-left, 0px) + 118px);
+        max-width: min(660px, calc(100vw - 130px));
+        transform: none;
+    }
+}
+
+/* ---------- Area download ---------- */
+.area-dl {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+}
+
+.area-dl__lead,
+.area-dl__source {
+    margin: 0;
+}
+
+.area-dl__stage {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+}
+
+/* The frame measures itself against the map, whichever side is shorter. */
+.area-dl__map {
+    container-type: size;
+}
+
+/* Always a square: its edge is the size that is chosen below the map. */
+.area-dl__frame {
+    inset: auto;
+    left: 50%;
+    top: 50%;
+    width: min(82cqw, 82cqh);
+    aspect-ratio: 1;
+    transform: translate(-50%, -50%);
+}
+
+.icon-btn.area-dl__locate {
+    position: absolute;
+    top: var(--sp-2);
+    right: var(--sp-2);
+    border: 1px solid var(--line);
+    background: var(--surface);
+    box-shadow: var(--shadow-1);
+}
+
+@media (max-width: 640px) {
+    /* The map gets the whole screen height a phone has. */
+    .dialog:has(.area-dl) {
+        height: 100dvh;
+        max-height: 100dvh;
+    }
+
+    .dialog[open]:has(.area-dl) {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .dialog:has(.area-dl) .dialog__body {
+        flex: 1;
+        min-height: 0;
+        max-height: none;
+        display: flex;
+        flex-direction: column;
+    }
+
+    .area-dl {
+        flex: 1;
+        min-height: 0;
+    }
+
+    .area-dl__lead,
+    .area-dl__source {
+        display: none;
+    }
+
+    .area-dl__stage {
+        position: relative;
+        flex: 1 1 280px;
+        min-height: 280px;
+    }
+
+    .area-dl__map {
+        height: 100%;
+    }
+
+    /* On the map, beside the location button, so the map keeps the height. */
+    .area-dl__search {
+        position: absolute;
+        z-index: 2;
+        top: var(--sp-2);
+        left: var(--sp-2);
+        right: calc(48px + 2 * var(--sp-2));
+    }
+
+    .area-dl__search .btn:disabled {
+        background: var(--surface);
+        opacity: 1;
+        color: var(--ink-3);
+    }
+
+    .area-dl__size {
+        flex-basis: 100%;
+    }
+}
+
+.download-chip {
+    position: fixed;
+    left: 50%;
+    bottom: calc(var(--safe-bottom) + var(--sp-3));
+    transform: translateX(-50%);
+    z-index: var(--z-toast);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-height: 48px;
+    max-width: min(340px, calc(100vw - 24px));
+    padding: var(--sp-2) var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--shadow-2);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    text-align: left;
+}
+
+.download-chip svg {
+    flex: none;
+    color: var(--accent);
+}
+
+.download-chip.is-failed svg {
+    color: var(--danger);
+}
+
+.download-chip__text {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.area-item {
+    border-top: 1px solid var(--line);
+}
+
+.area-item:first-child {
+    border-top: 0;
+}
+
+/* ---------- Import ---------- */
+.import-picture {
+    display: block;
+    max-width: 100%;
+    max-height: 32vh;
+    margin: 0 auto;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+}
+
+.map-line {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0;
+    color: var(--ink-2);
+}
+
+.map-line svg {
+    flex: none;
+}
+
+.map-line[data-state='here'] svg {
+    color: var(--ok);
+}
+
+/* Below the plan's top bar: the bottom of the screen belongs to the field controls. */
+.map-notice {
+    position: fixed;
+    top: calc(var(--safe-top) + 72px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: var(--z-hud);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: max-content;
+    max-width: min(460px, calc(100vw - 24px));
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--shadow-1);
+    font-size: var(--fs-sm);
+}
+
+.map-notice svg {
+    flex: none;
+    color: var(--warn);
+}
+
+/* Not enough room for the words beside the brand: the icon, and the full sentence under «Dieses Gerät». */
+@media (max-width: 480px) {
+    .lib__status-text {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+}
+
+/* ---------- Device and backup ---------- */
+.device__text {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--fs-sm);
+}
+
+.device__parts,
+.backup-list {
+    display: grid;
+    gap: var(--sp-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--fs-sm);
+}
+
+.device__parts li {
+    display: flex;
+    justify-content: space-between;
+    color: var(--ink-2);
+}
+
+.backup-list {
+    max-height: 40vh;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+}
+
+.backup-list li {
+    display: grid;
+    padding: var(--sp-2) var(--sp-3);
+}
+
+.backup-list li + li {
+    border-top: 1px solid var(--line);
+}
+
+/* Phone on its side: map and actions next to each other, so «Weiter» is on the first screen. */
+@media (max-height: 480px) and (min-width: 561px) {
+    .plan-hero,
+    .lib__empty {
+        display: grid;
+        grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    }
+
+    .plan-hero__map,
+    .lib__empty-map {
+        border-bottom: 0;
+        border-right: 1px solid var(--line);
+        border-radius: calc(var(--r-lg) - 1px) 0 0 calc(var(--r-lg) - 1px);
+    }
+
+    .plan-hero__bar {
+        flex-direction: column;
+        align-items: stretch;
+        justify-content: center;
+        padding: var(--sp-4);
+    }
+
+    .plan-hero__text {
+        flex: none;
+    }
+
+    .plan-hero__do .btn--primary {
+        flex: 1;
+    }
+
+    .preview--large {
+        max-height: 60vh;
+    }
+}
+
+@media (max-width: 560px) {
+    .backup-reminder {
+        flex-wrap: wrap;
+    }
+
+    .backup-reminder .spacer {
+        flex-basis: calc(100% - 48px);
+    }
+}
+
+.lib__phone {
+    display: none;
+}
+
+@media (max-width: 860px) {
+    .lib__phone {
+        display: block;
+    }
+}
+
+/* Phone on its side: the map left at full height, search and choices right of it. */
+@media (max-height: 480px) and (min-width: 641px) {
+    .dialog:has(.area-dl) {
+        max-height: 100dvh;
+    }
+
+    .area-dl {
+        display: grid;
+        grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+        align-items: start;
+    }
+
+    .area-dl > .notice {
+        grid-column: 1 / -1;
+    }
+
+    .area-dl__lead,
+    .area-dl__source {
+        display: none;
+    }
+
+    .area-dl__stage {
+        display: contents;
+    }
+
+    .area-dl__map {
+        position: sticky;
+        top: 0;
+        grid-column: 1;
+        grid-row: 1 / span 2;
+        height: calc(100dvh - 192px);
+        min-height: 150px;
+    }
+
+    .area-dl__search,
+    .area-dl__row {
+        grid-column: 2;
+    }
+
+    .area-dl__row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+/* On a phone the plan's modes, scale and map buttons fill the top: the notice sits below the scale, left of the buttons. */
+@media (max-width: 640px) {
+    .map-notice {
+        top: calc(var(--safe-top) + 188px);
+        left: var(--sp-2);
+        transform: none;
+        max-width: calc(100vw - 48px - 4 * var(--sp-2));
+    }
+}

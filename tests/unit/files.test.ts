@@ -5,7 +5,7 @@ import type { Project } from '../../src/core/model/schema';
 import { assetUrl, getAsset, isRenderableImage, putAsset, putVerifiedAsset, sha256Hex } from '../../src/core/storage/assets';
 import { exportAstac, readImportFile } from '../../src/core/files/astac';
 import { readZip } from '../../src/core/files/zip';
-import { decodePlanLink, encodePlanLink } from '../../src/core/files/link';
+import { decodePlanLink, planLink } from '../../src/core/files/link';
 import { distanceM } from '../../src/core/geo/geo';
 import { placeImage } from '../../src/core/geo/affine';
 
@@ -102,10 +102,10 @@ describe('plan links', () => {
     it('round-trips a small plan through #plan=', async () => {
         const project = createProject({ name: 'Link', areaId: 'mahlwinkel' });
         project.elements.push({ kind: 'marker', id: 'm1', pos: [11.82, 52.38], type: 'unit', label: 'A' });
-        const link = encodePlanLink(project, 'https://example.test/');
-        expect(link).not.toBeNull();
+        const link = planLink(project, 'https://example.test/', 'qr')?.url;
+        expect(link).toBeTruthy();
         const decoded = await decodePlanLink(link!.slice('https://example.test/'.length));
-        expect(decoded.elements).toEqual(project.elements);
+        expect(decoded.elements).toEqual(project.elements.map((element, i) => ({ ...element, id: String(i + 1) })));
     });
 });
 

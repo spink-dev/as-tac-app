@@ -14,6 +14,13 @@ const RESERVED = new Set([
     'tab', 'shift+tab', 'space', 'shift+space', 'enter', 'shift+enter', 'escape', 'home', 'end', 'pageup', 'pagedown', '[', ']',
     ...ARROWS, ...ARROWS.map((key) => `shift+${key}`),
 ]);
+/** Fixed keys and mouse moves: shown, not rebindable. */
+const FIXED = [
+    { label: 'ws.panKeys', keys: 'ws.arrowKeys' },
+    { label: 'ws.centerKey', keys: null },
+    { label: 'ws.boxKey', keys: 'ws.boxKeys' },
+    { label: 'ws.altSnap', keys: 'ws.altKeys' },
+] as const;
 const GROUP_LABEL: Record<ShortcutGroup, 'mode.plan' | 'common.edit' | 'settings.device' | 'mode.briefing'> = { tools: 'mode.plan', edit: 'common.edit', view: 'settings.device', briefing: 'mode.briefing' };
 
 /** Overview doubles as the rebinding UI: press-a-key capture, conflicts, per-binding reset. */
@@ -106,6 +113,17 @@ export function ShortcutsDialog() {
                     </ul>
                 </section>
             ))}
+            <section className="section">
+                <div className="section__title">{t('ws.map')}</div>
+                <ul className="shortcut-list">
+                    {FIXED.map(({ label, keys }) => (
+                        <li key={label} className="shortcut-row">
+                            <span className="spacer">{t(label)}</span>
+                            <kbd className="kbd">{keys ? t(keys) : formatCombo('enter')}</kbd>
+                        </li>
+                    ))}
+                </ul>
+            </section>
         </Dialog>
     );
 }

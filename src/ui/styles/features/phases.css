@@ -1,0 +1,161 @@
+/* Phases and briefing. */
+.phasestrip {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.phasestrip::-webkit-scrollbar {
+    display: none;
+}
+
+.phasestrip__item {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: var(--ctl);
+    min-height: var(--ctl);
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background-color var(--dur-1) var(--ease-out);
+}
+
+.phasestrip__item[aria-pressed='true'] {
+    background: var(--accent-weak);
+    color: var(--ink);
+    box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+.phasestrip__item:focus-visible {
+    outline-offset: -2px;
+}
+
+.phasestrip__item:disabled {
+    opacity: 0.45;
+}
+
+.phasestrip__name {
+    max-width: 16ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.phasestrip__time,
+.phasestrip__label {
+    color: var(--ink-3);
+    font-size: var(--fs-xs);
+}
+
+.phasestrip__scope {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: 4px;
+    padding-left: 10px;
+    border-left: 1px solid var(--line);
+}
+
+.phasestrip__label {
+    font-weight: 600;
+    margin-right: 4px;
+}
+
+.phase-quick {
+    margin-top: var(--sp-2);
+}
+
+.chip[aria-pressed='mixed'] {
+    border-style: dashed;
+    border-color: var(--accent-line);
+    color: var(--ink);
+}
+
+.symbol-glyph {
+    flex: none;
+    width: 22px;
+    height: 15px;
+    background: currentColor;
+    mask-size: 100% 100%;
+    -webkit-mask-size: 100% 100%;
+}
+
+.briefingbar__change {
+    display: inline-block;
+    color: var(--ink-2);
+}
+
+/* While playing, the current segment fills up to the next step. */
+.briefingbar__step.is-playing::before {
+    background: linear-gradient(var(--accent), var(--accent)) left / 0% 100% no-repeat var(--line);
+    animation: phase-dwell var(--dwell) linear forwards;
+}
+
+@keyframes phase-dwell {
+    to {
+        background-size: 100% 100%;
+    }
+}
+
+@media (hover: hover) {
+    .phasestrip__item:hover:not(:disabled, [aria-pressed='true']) {
+        background: var(--surface-2);
+        color: var(--ink);
+    }
+}
+
+@media (pointer: coarse) {
+    .phasestrip__item {
+        min-width: 48px;
+        min-height: 48px;
+    }
+}
+
+/* A phone map has no room for an invitation; the phases panel offers the first phase there. */
+@media (max-width: 760px), (max-height: 480px) {
+    .phasestrip--empty {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .briefingbar__step.is-playing::before {
+        animation: none;
+        background: var(--accent);
+    }
+}
+
+/* Narrow: numbers only, so the chosen phase and the start of the next group stay in view together. */
+@media (max-width: 480px) {
+    .phasestrip__name,
+    .phasestrip__label {
+        display: none;
+    }
+}
+
+/* Low screen while drawing: under the tool rail, outside the stack over the map. */
+.phasestrip--mini {
+    position: absolute;
+    left: -116px;
+    bottom: -10px;
+    width: 102px;
+    height: 48px;
+    justify-content: center;
+    gap: 6px;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+}

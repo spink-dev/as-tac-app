@@ -6,14 +6,17 @@ import { useUi } from '../../core/store/ui';
 import { usePrefs } from '../../core/store/prefs';
 import { Button, Empty, Field, ICON, Segmented, Swatches, Switch } from '../../ui/components';
 import { canEdit, deleteSelection, duplicateSelection, elementLocked, patchElement, toggleLockSelection, typeLabel, MARKER_TYPES, ROUTE_STYLES, ZONE_CATEGORIES } from '../../core/actions';
-import { MAX, type Element, type LngLat, type ObjectiveStatus, type Project, type ZonePattern } from '../../core/model/schema';
-import { elementAnchor, elementColor, teamMap, zoneRing } from '../../map/planFeatures';
-import { bearingDeg, distanceM, formatArea, formatBearing, formatDistance, formatLngLat, formatMils, pathLengthM, polygonAreaM2 } from '../../core/geo/geo';
+import { MAX, type Element, type LngLat, type ObjectiveStatus, type ZonePattern } from '../../core/model/schema';
+import { elementAnchor, elementColor, teamMap } from '../../map/planFeatures';
+import { bearingLabel } from '../../core/geo/bearingLabel';
+import { bearingDeg, circleAreaM2, distanceM, formatArea, formatDistance, formatLngLat, pathLengthM, polygonAreaM2, selfIntersects } from '../../core/geo/geo';
 import { toMgrs } from '../../core/geo/mgrs';
 import { flyTo } from '../../map/MapView';
 import { UNIT_SYMBOLS } from '../../map/icons';
 import { MARKER_ICONS } from '../workspace/Tools';
-import { NO_BRIEFING_PHASE } from '../../core/legacy/astac';
+import { PhaseChips } from '../briefing/PhaseChips';
+import { SymbolGlyph } from './SymbolGlyph';
+import { EditingHint } from '../live/EditingHint';
 
 const PALETTE = ['#2f6fc4', '#c8393f', '#2f9d5e', '#e09a1a', '#7a4cc2', '#1f9aa6', '#e8c24d', '#14181b', '#f4f4f4'];
 const STATUSES: ObjectiveStatus[] = ['unknown', 'enemy', 'contested', 'secured', 'lost'];
@@ -25,7 +28,7 @@ function Position({ p }: { p: LngLat }) {
     return (
         <div className="kv">
             <span className="kv__k">{format === 'mgrs' ? 'MGRS' : 'WGS84'}</span>
-            <button type="button" className="kv__v data copyable" title={t('common.copy')} onClick={() => void navigator.clipboard?.writeText(text)}>{text}</button>
+            <button type="button" className="kv__v data copyable" title={t('common.copy')} aria-label={`${format === 'mgrs' ? 'MGRS' : 'WGS84'} ${text} · ${t('common.copy')}`} onClick={() => void navigator.clipboard?.writeText(text)}>{text}</button>
         </div>
     );
 }
@@ -39,33 +42,6 @@ function Stat({ k, v }: { k: string; v: string }) {
     );
 }
 
-function PhaseChips({ element, project }: { element: Element; project: Project }) {
-    const t = useT();
-    if (project.phases.length === 0) {
-        return null;
-    }
-    const ids = element.phaseIds ?? [];
-    const all = ids.length === 0;
-    const none = ids.length > 0 && ids.every((id) => !project.phases.some((p) => p.id === id));
-    const toggle = (id: string) => {
-        const current = all ? project.phases.map((p) => p.id) : ids.filter((x) => x !== NO_BRIEFING_PHASE);
-        const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
-        const value = next.length === project.phases.length ? undefined : next.length === 0 ? [NO_BRIEFING_PHASE] : next;
-        patchElement(element.id, { phaseIds: value }, t('inspector.phases'));
-    };
-    return (
-        <div className="field">
-            <span className="field__label">{t('inspector.phases')}</span>
-            <div className="chip-row">
-                <button type="button" className="chip" aria-pressed={all} onClick={() => patchElement(element.id, { phaseIds: undefined }, t('inspector.phases'))}>{t('inspector.allPhases')}</button>
-                {project.phases.map((phase) => (
-                    <button key={phase.id} type="button" className="chip" aria-pressed={!all && !none && ids.includes(phase.id)} onClick={() => toggle(phase.id)}>{phase.name}</button>
-                ))}
-            </div>
-        </div>
-    );
-}
-
 export function Inspector() {
     const t = useT();
     const project = useProject((state) => state.project);
@@ -73,6 +49,7 @@ export function Inspector() {
     const mode = useUi((state) => state.mode);
     useProject((state) => state.readOnly);
     const bearingUnit = usePrefs((state) => state.bearingUnit);
+    const northRef = usePrefs((state) => state.northRef);
     const labelId = useId();
     const notesId = useId();
     if (!project) {
@@ -90,7 +67,7 @@ export function Inspector() {
             <div className="stack">
                 <h3 className="inspector__title">{t('tool.draw')}</h3>
                 {strokeLocked ? <span className="badge"><Lock size={12} /> {t('common.locked')}</span> : null}
-                <fieldset className="plain" disabled={!editable || strokeLocked}>
+                <fieldset className="plain stack" disabled={!editable || strokeLocked}>
                     <Field label={t('common.color')}>
                         <Swatches value={stroke.color} colors={PALETTE} onChange={(color) => mutate(t('common.color'), (draft) => {
                             const target = draft.drawings.find((s) => s.id === stroke.id);
@@ -99,6 +76,7 @@ export function Inspector() {
                             }
                         })} />
                     </Field>
+                    <PhaseChips items={[stroke]} project={project} />
                 </fieldset>
                 {editable && !strokeLocked ? <Button variant="danger" onClick={() => deleteSelection()}><Trash2 {...ICON} /> {t('common.delete')}</Button> : null}
             </div>
@@ -146,6 +124,7 @@ export function Inspector() {
                             {project.layers.map((layer) => <option key={layer.id} value={layer.id}>{layer.name}</option>)}
                         </select>
                     </Field>
+                    <PhaseChips items={elements.filter((e) => unlocked.has(e.id))} project={project} />
                 </fieldset>
                 {editable ? (
                     <div className="row-gap">
@@ -165,7 +144,7 @@ export function Inspector() {
     const color = elementColor(element, teams);
     const key = (field: string) => `inspect:${element.id}:${field}`;
     const set = (patch: Partial<Element>, field: string) => patchElement(element.id, patch, t('common.edit'), key(field));
-    const bearingText = (a: LngLat, b: LngLat) => (bearingUnit === 'mil' ? formatMils(bearingDeg(a, b)) : formatBearing(bearingDeg(a, b)));
+    const bearingText = (a: LngLat, b: LngLat) => bearingLabel(bearingDeg(a, b), a, bearingUnit, northRef);
     const layerLocked = project.layers.find((l) => l.id === (element.layerId ?? project.layers[0]?.id))?.locked;
     const MarkerIcon = element.kind === 'marker' ? MARKER_ICONS[element.type] : null;
 
@@ -177,6 +156,7 @@ export function Inspector() {
                 {element.locked || layerLocked ? <span className="badge"><Lock size={12} /> {t('common.locked')}</span> : null}
                 {element.anchorImageId ? <span className="badge" title={t('inspector.boundImage')}>⌖</span> : null}
             </div>
+            <EditingHint entityId={element.id} />
             <fieldset className="plain stack" disabled={!editable || Boolean(element.locked) || Boolean(layerLocked)}>
                 {element.kind === 'text' ? (
                     <>
@@ -212,7 +192,7 @@ export function Inspector() {
                                 <div className="chip-row">
                                     <button type="button" className="chip" aria-pressed={!element.symbol} onClick={() => set({ symbol: undefined } as Partial<Element>, 'symbol')}>{t('common.team')}</button>
                                     {UNIT_SYMBOLS.map((symbol) => (
-                                        <button key={symbol} type="button" className="chip" aria-pressed={element.symbol === symbol} onClick={() => set({ symbol } as Partial<Element>, 'symbol')}>{symbol}</button>
+                                        <button key={symbol} type="button" className="chip" aria-pressed={element.symbol === symbol} onClick={() => set({ symbol } as Partial<Element>, 'symbol')}><SymbolGlyph symbol={symbol} /> {t(`symbol.${symbol}`)}</button>
                                     ))}
                                 </div>
                             </Field>
@@ -291,7 +271,7 @@ export function Inspector() {
                     </select>
                 </Field>
 
-                <PhaseChips element={element} project={project} />
+                <PhaseChips items={[element]} project={project} />
 
                 <Field label={t('common.notes')} htmlFor={notesId}>
                     <textarea id={notesId} className="textarea" rows={3} maxLength={MAX.longText} value={element.notes ?? ''} onChange={(event) => set({ notes: event.target.value || undefined }, 'notes')} />
@@ -301,7 +281,7 @@ export function Inspector() {
             <div className="kv-list">
                 <Position p={elementAnchor(element)} />
                 {element.kind === 'route' ? <Stat k={t('inspector.length')} v={formatDistance(pathLengthM(element.points))} /> : null}
-                {element.kind === 'zone' ? <Stat k={t('inspector.area')} v={formatArea(polygonAreaM2(zoneRing(element)))} /> : null}
+                {element.kind === 'zone' ? <Stat k={t('inspector.area')} v={element.shape.type === 'circle' ? formatArea(circleAreaM2(element.shape.radiusM)) : selfIntersects(element.shape.points) ? t('geo.crosses') : formatArea(polygonAreaM2(element.shape.points))} /> : null}
                 {element.kind === 'bearing' ? (
                     <>
                         <Stat k={t('inspector.bearing')} v={bearingText(element.start, element.end)} />

@@ -67,15 +67,29 @@ export async function saveArea(pkg: AreaPackage): Promise<AreaMeta> {
     return stored;
 }
 
-export async function removeArea(id: string): Promise<void> {
-    await db.transaction('rw', db.areas, db.areaMeta, async () => {
+/** Remove an area from the device; the returned row brings it back (`restoreArea`). */
+export async function removeArea(id: string): Promise<AreaRow | undefined> {
+    return db.transaction('rw', db.areas, db.areaMeta, async () => {
+        const row = await db.areas.get(id);
         await db.areas.delete(id);
         await db.areaMeta.delete(id);
+        return row;
     });
 }
 
-export async function areaUsage(id: string): Promise<number> {
-    return db.projectIndex.filter((row) => row.areaId === id).count();
+/** Undo `removeArea`. An area saved under the same id in the meantime stays. */
+export async function restoreArea(row: AreaRow): Promise<void> {
+    await db.transaction('rw', db.areas, db.areaMeta, async () => {
+        if (!(await db.areaMeta.get(row.id))) {
+            await db.areas.put(row);
+            await db.areaMeta.put({ id: row.id, meta: row.meta });
+        }
+    });
+}
+
+/** Names of the stored plans that use an area. */
+export async function areaUsers(id: string): Promise<string[]> {
+    return (await db.projectIndex.filter((row) => row.areaId === id).toArray()).map((row) => row.name);
 }
 
 export type Progress = (fraction: number | null, phase: 'download' | 'verify' | 'save') => void;
