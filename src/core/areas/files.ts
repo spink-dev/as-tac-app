@@ -1,7 +1,7 @@
 import { db } from '../storage/db';
 import { BUNDLED_AREAS, saveArea, verifyArea } from './store';
 import { sha256Hex } from '../storage/assets';
-import { AREA_FORMAT_VERSION, type AreaMeta, type AreaPackage } from './types';
+import { AREA_FORMAT_VERSION, MAP_GROUPS, type AreaMeta, type AreaPackage } from './types';
 
 /** `.astac-map.json` — the offline basemap as a standalone file (same envelope as as-tac 0.6, ids not interchangeable). */
 export async function exportAreaFile(id: string): Promise<{ blob: Blob; filename: string }> {
@@ -27,14 +27,14 @@ export async function importAreaPackage(raw: unknown): Promise<AreaMeta> {
     const existing = (await db.areaMeta.get(pkg.id))?.meta;
     // Also a field installed from an earlier catalog (e.g. the Zürich test areas up to alpha.2).
     const bundled = BUNDLED_AREAS.some((area) => area.id === pkg.id) || existing?.origin === 'bundled';
-    if (existing && (bundled || existing.sha256 === pkg.sha256 || existing.contentSha256 === pkg.sha256)) {
+    if (existing && !existing.partial && (bundled || existing.sha256 === pkg.sha256 || existing.contentSha256 === pkg.sha256)) {
         return existing;
     }
     const same = (await db.areaMeta.toArray()).find((row) => row.meta.contentSha256 === pkg.sha256 || row.meta.sha256 === pkg.sha256);
     if (same) {
         return same.meta;
     }
-    const id = existing || bundled ? `${pkg.id.slice(0, 100)}-${Date.now().toString(36)}` : pkg.id;
+    const id = (existing && !existing.partial) || bundled ? `${pkg.id.slice(0, 100)}-${Date.now().toString(36)}` : pkg.id;
     return saveArea({ ...pkg, id, origin: 'import', contentSha256: pkg.sha256 });
 }
 
@@ -53,7 +53,7 @@ function validPosition(value: unknown): boolean {
  * Vertex count of a well-formed geometry, or `null`. Iterative with the exact nesting depth of
  * the type, so hostile input can't blow the stack or smuggle non-numeric coordinates.
  */
-function geometryVertices(type: string, coordinates: unknown): number | null {
+export function geometryVertices(type: string, coordinates: unknown): number | null {
     const depth = NESTING[type];
     let level: unknown[] = [coordinates];
     for (let d = 0; d < depth; d++) {
@@ -102,6 +102,7 @@ export async function sanitizeArea(pkg: AreaPackage): Promise<AreaPackage> {
         format: 'as-tac-map', formatVersion: AREA_FORMAT_VERSION, id: pkg.id, name: pkg.name.slice(0, 160), bounds: pkg.bounds,
         dataTimestamp: String(pkg.dataTimestamp).slice(0, 40), source: String(pkg.source).slice(0, 400),
         attribution: '© OpenStreetMap contributors', license: 'ODbL 1.0', byteSize: new TextEncoder().encode(text).byteLength, sha256: await sha256Hex(text),
+        ...(Array.isArray(pkg.partial) ? { partial: MAP_GROUPS.filter((group) => pkg.partial!.includes(group)) } : {}),
         featureCount: features.length, data,
     };
 }

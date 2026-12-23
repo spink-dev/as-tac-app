@@ -99,3 +99,25 @@ Open the app once on both phones with a network, add it to the home screen, open
 10. **Confirm the second phone as an admin**, change something on both, then combine.
 
 Then the ground, laptop to phone and phone to phone: does «Schnell» read, at which distance, and how long does Mahlwinkel take (5 s in the simulation)? Then the same with «Sicher», in the dark, with a night mode (warm screen colours) on, and with an older phone. Does «Code erkannt, aber nicht lesbar» appear when «Schnell» does not work?
+
+## Ganzer Plan: Karte und Höhen in derselben Übertragung
+
+«Geht mit» im Dialog «Plan weitergeben» legt fest, was der Code trägt: den Plan, einzelne Ebenen der OpenStreetMap-Karte
+(Strassen, Wege, Gebäude, Gewässer, Wald und Flächen, Übriges) und die Höhendaten. Voreingestellt ist nur der Plan,
+damit Änderungen im Feld kurz bleiben.
+
+- **Form:** Umschlag `pack` (Art 5) mit bis zu drei vollständigen Teilen. Ein Teil allein behält seine bisherige Form,
+  die auch 1.0.0-alpha.6 liest; ein `pack` meldet dort «neuere Version». Die Unterschrift gilt nur für den Plan.
+  Gespeichert und weitergereicht wird immer der Plan-Umschlag, nie das Paket.
+- **Karte** (`core/areas/parcel.ts`): Koordinaten als Schritte von 1e-7 Grad, je Ebene gepackt. Was diese Form verändern
+  würde (mehr Nachkommastellen, Höhen, fremde Felder), geht als JSON mit. Vor dem Speichern muss der SHA-256 des exakten
+  GeoJSON-Texts stimmen. Alle 35 mitgelieferten Felder kommen im Test Zeichen für Zeichen an.
+- **Grösse:** Mahlwinkel 40 KB Karte (Datei 305 KB) und 193 KB Höhen, zusammen 234 KB. Grösste Karte (Battleground,
+  1,7 MB) etwa 200 KB. Obergrenze der ganzen Übertragung: 512 KB. Reicht der Platz nicht, gehen die Höhen gröber mit,
+  und der Dialog sagt es.
+- **Teile einer Karte** werden als Teil vermerkt (`meta.partial`). Weitere Teile kommen dazu, eine ganze Karte ersetzt sie.
+  Eine ganze Karte wird nie ersetzt.
+- **Zusammengehörigkeit:** Karte und Höhen müssen zur Karte des Plans gehören, sonst wird alles abgelehnt.
+- **Nicht dabei:** Bildkarten, Teamlogos und Anhänge. Dafür gibt es das Planarchiv.
+- **Geprüft** mit `tests/e2e/relay-full.mjs`: gezeichnete Bilder durch Chromiums simulierte Kamera, Empfänger ohne Netz.
+  Mit echten Telefonen ist das noch nicht geprüft.

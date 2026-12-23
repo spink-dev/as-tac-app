@@ -8,13 +8,15 @@ import { PUBLIC_KEY_BYTES, sign, SIGNATURE_BYTES, verify, type SigningKey } from
  *   key     JSON { k, n }                     an admin's public key, shown to the owner
  *   roster  root key 65 · roster              the owner's answer: who may sign this plan
  *   terrain length (2) · JSON · packed heights public ground data, unsigned (`core/terrain/transfer.ts`)
+ *   pack    flags · length (4) · part, up to three: a whole plan envelope, a map
+ *           (`core/areas/parcel.ts`), a whole terrain envelope; the plan's signature covers the plan only
  *
  * roster = length (2) · JSON · root's signature (64), or just length 0. Signatures cover the exact
  * bytes, preceded by a text that names their purpose, so one kind can never pass for another.
  */
 const MAGIC = [0x41, 0x53, 0x54, 0x52];
 const VERSION = 1;
-const KIND = { plan: 1, key: 2, roster: 3, terrain: 4 } as const;
+const KIND = { plan: 1, key: 2, roster: 3, terrain: 4, pack: 5 } as const;
 const SIGNED = 1;
 const MAX_ROSTER = 4096;
 const encoder = new TextEncoder();
@@ -35,7 +37,16 @@ export type Envelope =
     | { kind: 'plan'; seal: Seal | null; body: Uint8Array }
     | { kind: 'key'; json: Uint8Array }
     | { kind: 'roster'; root: Uint8Array; roster: RosterBlock }
-    | { kind: 'terrain'; json: Uint8Array; data: Uint8Array };
+    | { kind: 'terrain'; json: Uint8Array; data: Uint8Array }
+    | ({ kind: 'pack' } & PackParts);
+
+/** Parts travelling together, each in its own complete form. */
+export interface PackParts {
+    plan: Uint8Array | null;
+    area: Uint8Array | null;
+    terrain: Uint8Array | null;
+}
+const PARTS = ['plan', 'area', 'terrain'] as const;
 
 function join(...parts: (Uint8Array | number[])[]): Uint8Array {
     const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
@@ -77,6 +88,10 @@ export function packEnvelope(envelope: Envelope): Uint8Array {
             return join(head, envelope.root, rosterBytes(envelope.roster));
         case 'terrain':
             return join(head, u16(envelope.json.length), envelope.json, envelope.data);
+        case 'pack': {
+            const parts = PARTS.map((name) => envelope[name]);
+            return join(head, [parts.reduce((flags, part, i) => flags | (part ? 1 << i : 0), 0)], ...parts.flatMap((part) => (part ? [u32(part.length), part] : [])));
+        }
     }
 }
 
@@ -100,6 +115,10 @@ export function readEnvelope(bytes: Uint8Array): Envelope {
         at += n;
         return bytes.slice(at - n, at);
     };
+    const takeLong = (): Uint8Array => {
+        const [a, b, c, d] = take(4);
+        return take(a * 2 ** 24 + b * 65536 + c * 256 + d);
+    };
     const takeRoster = (): RosterBlock | null => {
         const [high, low] = take(2);
         const length = high * 256 + low;
@@ -121,8 +140,7 @@ export function readEnvelope(bytes: Uint8Array): Envelope {
                 throw new Error('relay-format');
             }
             const seal = flags === SIGNED ? { root: take(PUBLIC_KEY_BYTES), signer: take(PUBLIC_KEY_BYTES), signature: take(SIGNATURE_BYTES), roster: takeRoster() } : null;
-            const [a, b, c, d] = take(4);
-            return end({ kind: 'plan', seal, body: take(a * 2 ** 24 + b * 65536 + c * 256 + d) });
+            return end({ kind: 'plan', seal, body: takeLong() });
         }
         case KIND.key: {
             if (bytes.length > MAX_ROSTER) {
@@ -141,6 +159,14 @@ export function readEnvelope(bytes: Uint8Array): Envelope {
         case KIND.terrain: {
             const [high, low] = take(2);
             return end({ kind: 'terrain', json: take(high * 256 + low), data: take(bytes.length - at) });
+        }
+        case KIND.pack: {
+            const [flags] = take(1);
+            if (flags === 0 || flags > 7) {
+                throw new Error(flags > 7 ? 'relay-newer' : 'relay-format');
+            }
+            const [plan, area, terrain] = PARTS.map((_, i) => (flags & (1 << i) ? takeLong() : null));
+            return end({ kind: 'pack', plan, area, terrain });
         }
         default:
             throw new Error('relay-newer');

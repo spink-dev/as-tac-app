@@ -61,13 +61,13 @@ export function BaseMapNotice() {
         const timer = window.setTimeout(() => setLate(true), 6000);
         return () => window.clearTimeout(timer);
     }, [areaId, open]);
-    if (!open || streaming || !areaId || !state || state.kind === 'here' || state.kind === 'none' || (state.kind === 'loadable' && online && !late)) {
+    if (!open || streaming || !areaId || !state || state.kind === 'here' || state.kind === 'none' || (state.kind === 'loadable' && (state.parts ? !online : online && !late))) {
         return null;
     }
     return (
         <div className="map-notice" role="status" data-testid="base-map-notice">
             <TriangleAlert size={18} aria-hidden="true" />
-            <span>{state.kind === 'missing' ? t('import.noticeMissing') : t(online ? 'import.noticeLoad' : 'import.noticeOffline', { size: formatBytes(state.bytes) })}</span>
+            <span>{state.kind === 'missing' ? t('import.noticeMissing') : t(state.parts ? 'import.noticeParts' : online ? 'import.noticeLoad' : 'import.noticeOffline', { size: formatBytes(state.bytes) })}</span>
             {state.kind === 'loadable' && online ? <Button small disabled={loading} onClick={() => void installField(areaId)}>{t(loading ? 'new.installing' : 'library.loadMap')}</Button> : null}
         </div>
     );

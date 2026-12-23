@@ -12,6 +12,7 @@ import { relayFile } from '../../core/relay/file';
 import { MAX_PLAN, type Bundle } from '../../core/relay/bundle';
 import { Button, Dialog, Field, IconButton } from '../../ui/components';
 import { CodeView } from './CodeView';
+import { PartsPicker, useParts } from './SendParts';
 import { SendTerrain, type TerrainArea } from './SendTerrain';
 import { relayErrorText } from './errors';
 import { useViewFocus } from './useViewFocus';
@@ -117,6 +118,7 @@ function SendPlan() {
     const projectId = payload?.projectId ?? openId;
     const [view, setView] = useState<View>({ name: 'loading' });
     const focus = useViewFocus(view.name);
+    const parts = useParts(view.name === 'plan' && view.bundle.bytes.length <= MAX_PLAN ? view.bundle : null);
 
     const fail = (error: unknown) => {
         console.warn('relay: send', error);
@@ -139,8 +141,8 @@ function SendPlan() {
         setView({ name: 'key', bytes, print: await fingerprint(key!.publicKey) });
     })().catch(fail);
 
-    const asFile = async (bundle: Bundle) => {
-        const { blob, filename } = relayFile(bundle.bytes, bundle.project);
+    const asFile = async (bundle: Bundle, bytes: Uint8Array) => {
+        const { blob, filename } = relayFile(bytes, bundle.project);
         const how = await shareFile(blob, filename, bundle.project.name);
         if (how !== 'cancelled') {
             toast(t(how === 'shared' ? 'relay.fileSent' : how === 'refused' ? 'relay.shareRefused' : 'relay.fileSaved'), { tone: how === 'refused' ? 'warn' : 'ok' });
@@ -176,12 +178,22 @@ function SendPlan() {
                 );
             case 'plan': {
                 const { bundle, state, mine } = view;
+                const { plan, groups, ground } = parts.choice;
+                const extras = groups.length > 0 || ground;
+                const empty = !plan && !extras;
                 const maps = bundle.project.images.map((image) => image.name);
                 return (
                     <>
                         {bundle.bytes.length > MAX_PLAN
                             ? <p className="notice notice--warn"><AlertTriangle size={18} /> {t('relay.tooLarge')}</p>
-                            : <CodeView bytes={bundle.bytes} label={t('relay.codeLabel', { name: bundle.project.name })} />}
+                            : (
+                                <>
+                                    <PartsPicker parts={parts} planSize={bundle.bytes.length} />
+                                    {parts.bytes ? <CodeView key={extras ? 'large' : 'plan'} large={extras} bytes={parts.bytes} label={t('relay.codeLabel', { name: bundle.project.name })} />
+                                        : parts.error ? <p className="notice notice--danger" role="alert"><AlertTriangle size={18} /> {parts.error}</p>
+                                            : <p className="dialog__lead" role="status">{t(empty ? 'relay.partsEmpty' : 'relay.partsPacking')}</p>}
+                                </>
+                            )}
                         <div className="relay-facts" data-testid="relay-facts">
                             <strong>{bundle.project.name}</strong>
                             <span className="num">{t('relay.state', { time: formatDateTime(bundle.signedAt, locale) })} <span className="muted">{t('relay.age', { age: relativeTime(bundle.signedAt, locale) })}</span></span>
@@ -190,7 +202,7 @@ function SendPlan() {
                         {state.outdated ? <p className="notice notice--warn" data-testid="relay-outdated"><AlertTriangle size={18} /> <span>{t('relay.outdated', { time: formatDateTime(bundle.signedAt, locale) })}</span></p> : null}
                         {bundle.seal ? null : <p className="notice notice--warn"><ShieldOff size={18} /> {t('relay.unsignedSend')}</p>}
                         {maps.length > 0 ? <p className="field__hint">{t('relay.mapsNotSent', { n: maps.length, names: maps.join(', ') })}</p> : null}
-                        {bundle.bytes.length > MAX_PLAN ? null : <Button block onClick={() => void asFile(bundle)} data-testid="relay-file"><FileUp size={18} /> {t('relay.asFile')}</Button>}
+                        {bundle.bytes.length > MAX_PLAN ? null : <Button block disabled={!parts.bytes} onClick={() => parts.bytes && void asFile(bundle, parts.bytes)} data-testid="relay-file"><FileUp size={18} /> {t('relay.asFile')}</Button>}
                         <Admins state={state} onChanged={() => void showPlan().catch(fail)} onKey={showKey} />
                     </>
                 );

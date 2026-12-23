@@ -67,7 +67,8 @@ export function freeName(name: string, taken: ReadonlySet<string>): string {
 export type MapState =
     | { kind: 'none' }
     | { kind: 'here' }
-    | { kind: 'loadable'; bytes: number }
+    /** `parts`: some of it came from another device and is shown already. */
+    | { kind: 'loadable'; bytes: number; parts?: boolean }
     | { kind: 'missing' };
 
 /** Is a plan's base map on this device? Mahlwinkel ships with the app once that is stored offline. */
@@ -75,10 +76,14 @@ export function mapState(areaId: string | null, installed: readonly AreaMeta[], 
     if (!areaId) {
         return { kind: 'none' };
     }
-    if (installed.some((area) => area.id === areaId) || (areaId === START_FIELD && appOffline)) {
+    const here = installed.find((area) => area.id === areaId);
+    const field = bundledArea(areaId);
+    if (here?.partial && field) {
+        return { kind: 'loadable', bytes: field.bytes, parts: true };
+    }
+    if (here || (areaId === START_FIELD && appOffline)) {
         return { kind: 'here' };
     }
-    const field = bundledArea(areaId);
     return field ? { kind: 'loadable', bytes: field.bytes } : { kind: 'missing' };
 }
 

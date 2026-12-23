@@ -3,9 +3,10 @@ import { z } from 'zod';
 import { inflateCapped } from '../files/zip';
 import { migrateProject } from '../model/migrations';
 import type { Project } from '../model/schema';
+import { openAreaParcel, sameSection, type AreaParcel } from '../areas/parcel';
 import { TerrainHeadSchema, type TerrainParcel } from '../terrain/transfer';
 import { MAX_PAYLOAD } from './fountain';
-import { packEnvelope, readEnvelope, sealPlan, sealRoster, verifyPlan, verifyRoster, type RosterBlock, type Seal } from './envelope';
+import { packEnvelope, readEnvelope, sealPlan, sealRoster, verifyPlan, verifyRoster, type PackParts, type RosterBlock, type Seal } from './envelope';
 import { fromBase64, PUBLIC_KEY_BYTES, toBase64, type SigningKey } from './keys';
 
 /** A plan inflates to well under this; anything larger is refused before it is parsed. */
@@ -92,7 +93,15 @@ export type Received =
     | Bundle
     | { kind: 'key'; key: Uint8Array; name: string }
     | { kind: 'roster'; root: Uint8Array; roster: Roster }
-    | ({ kind: 'terrain' } & TerrainParcel);
+    | ({ kind: 'terrain' } & TerrainParcel)
+    | ({ kind: 'pack' } & Pack);
+
+/** A plan with its map and ground, or any part of that. `plan.bytes` is the plan alone, as signed. */
+export interface Pack {
+    plan: Bundle | null;
+    area: AreaParcel | null;
+    terrain: TerrainParcel | null;
+}
 
 const encoder = new TextEncoder();
 
@@ -144,6 +153,36 @@ export function packRoster(root: Uint8Array, roster: Roster): Uint8Array {
 
 export function packTerrainParcel({ head, data }: TerrainParcel): Uint8Array {
     return packEnvelope({ kind: 'terrain', json: encoder.encode(JSON.stringify(head)), data });
+}
+
+/** One part alone keeps its own form, which older versions of the app read too. */
+export function packParts(parts: PackParts): Uint8Array {
+    if (!parts.area && (!parts.plan || !parts.terrain)) {
+        const only = parts.plan ?? parts.terrain;
+        if (!only) {
+            throw new Error('relay-format');
+        }
+        return only;
+    }
+    return packEnvelope({ kind: 'pack', ...parts });
+}
+
+async function openPack(parts: PackParts): Promise<Pack> {
+    if ((parts.plan && readEnvelope(parts.plan).kind !== 'plan') || (parts.terrain && readEnvelope(parts.terrain).kind !== 'terrain')) {
+        throw new Error('relay-format');
+    }
+    const plan = parts.plan ? await openReceived(parts.plan) : null;
+    const terrain = parts.terrain ? await openReceived(parts.terrain) : null;
+    const area = parts.area ? await openAreaParcel(parts.area) : null;
+    if ((plan && plan.kind !== 'plan') || (terrain && terrain.kind !== 'terrain')) {
+        throw new Error('relay-format');
+    }
+    // The parts have to belong together: nobody gets a map or ground under a plan it was not made for.
+    const id = plan ? plan.project.areaId : area?.head.id ?? terrain?.head.area;
+    if ((area && area.head.id !== id) || (terrain && terrain.head.area !== id) || (area && terrain && !sameSection(area.head.bounds, terrain.head.bounds))) {
+        throw new Error('relay-format');
+    }
+    return { plan, area, terrain };
 }
 
 export interface BundleInput {
@@ -199,6 +238,9 @@ export async function openReceived(bytes: Uint8Array): Promise<Received> {
     }
     if (envelope.kind === 'terrain') {
         return { kind: 'terrain', head: check(TerrainHeadSchema, parseJson(envelope.json)), data: envelope.data };
+    }
+    if (envelope.kind === 'pack') {
+        return { kind: 'pack', ...await openPack(envelope) };
     }
     if (bytes.length > MAX_PLAN) {
         throw new Error('relay-too-large');

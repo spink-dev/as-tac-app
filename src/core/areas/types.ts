@@ -9,6 +9,10 @@ import type { Bounds } from '../geo/geo';
 export const AREA_FORMAT_VERSION = 1;
 export const AREA_STEPS: Readonly<Record<number, (pkg: Record<string, unknown>) => Record<string, unknown>>> = {};
 
+/** What a map can be passed on in parts by (see areas/parcel.ts). */
+export const MAP_GROUPS = ['roads', 'paths', 'buildings', 'water', 'ground', 'other'] as const;
+export type MapGroup = typeof MAP_GROUPS[number];
+
 /** Offline basemap package. Compatible with the `.astac-map.json` format of as-tac ≤ 0.6. */
 export interface AreaPackage {
     format: 'as-tac-map';
@@ -27,6 +31,8 @@ export interface AreaPackage {
     featureCount?: number;
     origin?: 'bundled' | 'download' | 'import' | 'legacy';
     installedAt?: string;
+    /** Only these groups arrived from another device; a complete map replaces it. */
+    partial?: MapGroup[];
     data: GeoJSON.FeatureCollection;
 }
 

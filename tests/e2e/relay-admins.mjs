@@ -157,7 +157,7 @@ check('second-view-only', (await counts(second)).readOnly === 1);
 
 // Their key, shown as a still code; the owner confirms; the list of admins goes back.
 await share(second, 'relay-send');
-await second.page.locator('.relay-more summary').click();
+await second.page.locator('.relay-more:not(.relay-parts) summary').click();
 await second.page.locator('.relay-more input').fill('Bea');
 await id(second, 'relay-show-key').click();
 check('key-is-still-code', (await film(second, owner)) === 1);
