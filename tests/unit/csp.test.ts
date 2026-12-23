@@ -6,7 +6,8 @@ const page = '<script>a()</script><script type="module" src="/x.js"></script><st
 const directive = (policy: string, name: string) => policy.split('; ').find((part) => part.startsWith(`${name} `)) ?? '';
 
 /** Addresses in the code that the app never contacts itself: links to open, sources of data, comments. */
-const LINKS_ONLY = [
+// www.w3.org is the name of the SVG format, not an address that is opened.
+const LINKS_ONLY = ['http://www.w3.org', 
     // XML namespace of GPX files
     'http://www.topografix.com',
     'https://www.ncei.noaa.gov', 'https://github.com', 'https://mapterhorn.com', 'https://www.openstreetmap.org', 'https://loopback.invalid', 'https://openstreetmap.org',
