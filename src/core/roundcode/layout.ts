@@ -10,6 +10,10 @@ export interface RoundFormat {
     /** Radius of the innermost ring and of the outer edge. */
     inner: number;
     outer: number;
+    /** Three codes in one: every dot is one of eight colours and carries three bits. */
+    colour?: boolean;
+    /** Share of the bytes used for repair, `PARITY` unless given. */
+    parity?: number;
 }
 
 export const FORMATS: readonly RoundFormat[] = [
@@ -17,6 +21,8 @@ export const FORMATS: readonly RoundFormat[] = [
     { name: 'M', inner: 9, outer: 38 },
     { name: 'L', inner: 11, outer: 58 },
     { name: 'XL', inner: 12, outer: 68 },
+    { name: 'L colour', inner: 11, outer: 58, colour: true },
+    { name: 'XL colour', inner: 12, outer: 68, colour: true },
 ];
 /** Free space around the code. */
 export const MARGIN = 2;
@@ -43,6 +49,8 @@ export interface RoundLayout {
     /** Every usable cell, ring by ring; the first `sync` ones carry a fixed pattern. */
     cells: Cell[];
     sync: number;
+    /** Where the content begins. Colour codes have a second fixed ring of all eight colours, from which the reader learns how this camera mixes them. */
+    start: number;
     /** Position in `cells` by ring and index, -1 where a mark is. */
     at: Int32Array[];
     marks: readonly [number, number][];
@@ -50,17 +58,34 @@ export interface RoundLayout {
     bytes: number;
     blocks: { length: number; parity: number }[];
     capacity: number;
+    /** Bits per cell. */
+    planes: 1 | 3;
 }
+
+export const SYNC_SEED = 0x5ac7ac;
+export const MASK_SEED = 0x1f2e3d;
 
 /** Fixed pseudo-random bits: the sync pattern and the mask that keeps dark and light in balance. */
 export function noiseBits(count: number, seed: number): Uint8Array {
-    let state = seed >>> 0;
-    return Uint8Array.from({ length: count }, () => {
-        state ^= state << 13;
-        state ^= state >>> 17;
-        state ^= state << 5;
-        return (state >>> 9) & 1;
-    });
+    let bits = noise.get(seed);
+    if (!bits || bits.length < count) {
+        let state = seed >>> 0;
+        bits = Uint8Array.from({ length: Math.max(count, 1 << 16) }, () => {
+            state ^= state << 13;
+            state ^= state >>> 17;
+            state ^= state << 5;
+            return (state >>> 9) & 1;
+        });
+        noise.set(seed, bits);
+    }
+    return bits.subarray(0, count);
+}
+const noise = new Map<number, Uint8Array>();
+
+/** The fixed cells before the content: bits as in `RoundCode`. */
+export function fixedTones({ sync, start }: RoundLayout): Uint8Array {
+    const bits = noiseBits(sync + 3 * (start - sync), SYNC_SEED);
+    return Uint8Array.from({ length: start }, (_, i) => (i < sync ? bits[i] * 7 : bits[sync + 3 * (i - sync)] + 2 * bits[sync + 3 * (i - sync) + 1] + 4 * bits[sync + 3 * (i - sync) + 2]));
 }
 
 /** Cells per ring: as many as fit, or for rays the same number over several rings so that lines can run outwards. */
@@ -75,7 +100,7 @@ function perRing(rays: boolean, radius: number, previous: number): number {
 const cache = new Map<string, RoundLayout>();
 export function layoutOf(format: RoundFormat, look: RoundLook): RoundLayout {
     const rays = look === 'rays';
-    const key = `${format.name}${rays}`;
+    const key = [format.inner, format.outer, format.colour, format.parity, rays].join();
     const known = cache.get(key);
     if (known) {
         return known;
@@ -86,6 +111,7 @@ export function layoutOf(format: RoundFormat, look: RoundLook): RoundLayout {
     const at: Int32Array[] = [];
     let of = 0;
     let sync = 0;
+    let start = 0;
     for (let ring = 0; format.inner + ring + 0.5 <= format.outer; ring++) {
         const radius = format.inner + ring;
         of = perRing(rays, radius, of);
@@ -101,13 +127,17 @@ export function layoutOf(format: RoundFormat, look: RoundLook): RoundLayout {
         }
         at.push(row);
         sync ||= cells.length;
+        if (ring === (format.colour ? 1 : 0)) {
+            start = cells.length;
+        }
     }
-    const bytes = Math.floor((cells.length - sync) / 8);
+    const planes = format.colour ? 3 : 1;
+    const bytes = Math.floor(((cells.length - start) * planes) / 8);
     const count = Math.ceil(bytes / MAX_BLOCK);
-    const parity = Math.round((bytes * PARITY) / count / 2) * 2;
+    const parity = Math.round((bytes * (format.parity ?? PARITY)) / count / 2) * 2;
     const blocks = Array.from({ length: count }, (_, i) => ({ length: Math.floor((bytes + i) / count), parity }));
     // Two bytes of length and four of checksum travel with the content.
-    const layout: RoundLayout = { format, rays, cells, sync, at, marks, bytes, blocks, capacity: bytes - count * parity - 6 };
+    const layout: RoundLayout = { format, rays, cells, sync, start, at, marks, bytes, blocks, capacity: bytes - count * parity - 6, planes };
     cache.set(key, layout);
     return layout;
 }

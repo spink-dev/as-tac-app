@@ -1,5 +1,4 @@
-import { crc32, FORMATS, layoutOf, noiseBits, type RoundLayout, type RoundLook } from './layout';
-import { MASK_SEED, SYNC_SEED } from './encode';
+import { crc32, fixedTones, FORMATS, layoutOf, MASK_SEED, noiseBits, SYNC_SEED, type RoundFormat, type RoundLayout, type RoundLook } from './layout';
 import { repair } from './reedSolomon';
 
 interface Mark {
@@ -12,11 +11,13 @@ interface Mark {
 /** Maps layout coordinates to the picture. */
 type Projection = number[];
 
-/** A grey picture, one byte per pixel or finer. */
+/** A grey picture, one byte per pixel. */
 export interface GreyPicture {
     data: ArrayLike<number>;
     width: number;
     height: number;
+    /** Red, green and blue, for colour codes. */
+    colour?: readonly ArrayLike<number>[];
 }
 
 /** Averages over squares of 2 x reach + 1 pixels: sensor noise would tear the marks apart. */
@@ -100,8 +101,8 @@ function markRuns(dark: Uint8Array, start: number, step: number, before: number,
     return cell >= 1.5 && near(a[0] + b[0], 3) && [a[1], a[2], b[1], b[2]].every((run) => near(run, 1)) ? { shift: (b[0] - a[0] + 1) / 2, cell } : null;
 }
 
-function findMarks(picture: GreyPicture, dark: Uint8Array): Mark[] {
-    const { data, width, height } = picture;
+function findMarks({ data, width, height }: GreyPicture): Mark[] {
+    const dark = darkness({ data, width, height });
     const marks: Mark[] = [];
     for (let y = 0; y < height; y++) {
         let from = -1;
@@ -135,7 +136,11 @@ function findMarks(picture: GreyPicture, dark: Uint8Array): Mark[] {
             }
         }
     }
-    // The middle of the dot by weight of its darkness, finer than a pixel.
+    return marks.sort((a, b) => b.hits / b.cell - a.hits / a.cell).slice(0, 16);
+}
+
+/** The middle of the dot by weight of its darkness, finer than a pixel. */
+function refine(marks: readonly Mark[], { data, width, height }: GreyPicture): void {
     for (const mark of marks) {
         for (let round = 0; round < 2; round++) {
             const reach = Math.ceil(2 * mark.cell);
@@ -167,7 +172,19 @@ function findMarks(picture: GreyPicture, dark: Uint8Array): Mark[] {
             }
         }
     }
-    return marks.sort((a, b) => b.hits / b.cell - a.hits / a.cell).slice(0, 16);
+}
+
+/** Half as wide and high: less noise and a quarter of the work. */
+function halve({ data, width, height }: GreyPicture): GreyPicture {
+    const w = width >> 1;
+    const h = height >> 1;
+    const out = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) {
+        for (let x = 0, at = 2 * y * width; x < w; x++, at += 2) {
+            out[y * w + x] = (data[at] + data[at + 1] + data[at + width] + data[at + width + 1]) / 4;
+        }
+    }
+    return { data: out, width: w, height: h };
 }
 
 /** Projection that takes the four `from` points to the four `to` points. */
@@ -196,6 +213,9 @@ function project(from: readonly (readonly [number, number])[], to: readonly Mark
     return rows.map((row, i) => row[8] / row[i]);
 }
 
+/** Light in equal steps instead of the screen's brightness curve, so that mixed colours add up. */
+const LINEAR = Float32Array.from({ length: 256 }, (_, v) => 255 * (v / 255) ** 2.2);
+
 function sample({ data, width, height }: GreyPicture, [a, b, c, d, e, f, g, h]: Projection, x: number, y: number): number {
     const w = g * x + h * y + 1;
     const px = (a * x + b * y + c) / w;
@@ -208,7 +228,7 @@ function sample({ data, width, height }: GreyPicture, [a, b, c, d, e, f, g, h]: 
     const at = iy * width + ix;
     const tx = px - ix;
     const ty = py - iy;
-    return (data[at] * (1 - tx) + data[at + 1] * tx) * (1 - ty) + (data[at + width] * (1 - tx) + data[at + width + 1] * tx) * ty;
+    return (LINEAR[data[at]] * (1 - tx) + LINEAR[data[at + 1]] * tx) * (1 - ty) + (LINEAR[data[at + width]] * (1 - tx) + LINEAR[data[at + width + 1]] * tx) * ty;
 }
 
 function readCells(picture: GreyPicture, projection: Projection, layout: RoundLayout, count: number): Float32Array {
@@ -240,8 +260,15 @@ function syncMatch(values: Float32Array, pattern: Uint8Array): number {
     return both / Math.sqrt(a * b || 1);
 }
 
-/** Darkness of each cell between its surroundings' dark and light level: below 0 light, above 0 dark. */
-function levels(values: Float32Array, layout: RoundLayout): Float32Array {
+interface Level {
+    /** Middle between dark and light around each cell, and the distance between the two. */
+    cut: Float32Array;
+    wide: Float32Array;
+    /** Darkness of each cell: below 0 light, above 0 dark. */
+    dark: Float32Array;
+}
+
+function levels(values: Float32Array, layout: RoundLayout): Level {
     // Zones hold enough cells for a dark and a light level each, also in the small code.
     const SIDE = Math.max(3, Math.min(9, Math.round(Math.sqrt(layout.cells.length / 70))));
     const span = (2 * layout.format.outer) / SIDE;
@@ -272,7 +299,9 @@ function levels(values: Float32Array, layout: RoundLayout): Float32Array {
         }
         middle[g] = cut;
     });
-    return Float32Array.from(values, (value, i) => {
+    const cuts = new Float32Array(values.length);
+    const wides = new Float32Array(values.length);
+    const dark = Float32Array.from(values, (value, i) => {
         const gx = place(layout.cells[i].x) - 0.5;
         const gy = place(layout.cells[i].y) - 0.5;
         let [sum, cut, wide] = [0, 0, 0];
@@ -287,27 +316,157 @@ function levels(values: Float32Array, layout: RoundLayout): Float32Array {
                 }
             }
         }
-        return sum ? (cut - value) / wide : 0;
+        cuts[i] = cut / (sum || 1);
+        wides[i] = wide / (sum || 1) || 1;
+        return (cuts[i] - value) / wides[i];
+    });
+    return { cut: cuts, wide: wides, dark };
+}
+
+/** Least squares with the same features for many wanted values: the factor is computed once (Cholesky). */
+function factorise(features: Float32Array, size: number, every: number): Float64Array | null {
+    const rows = features.length / size / every;
+    const m = new Float64Array(size * size);
+    for (let at = 0; at < features.length; at += size * every) {
+        for (let i = 0; i < size; i++) {
+            const value = features[at + i];
+            const row = i * size;
+            for (let j = 0; j <= i; j++) {
+                m[row + j] += value * features[at + j];
+            }
+        }
+    }
+    for (let i = 0; i < size; i++) {
+        m[i * size + i] += rows * RIDGE;
+        for (let j = 0; j <= i; j++) {
+            let sum = m[i * size + j];
+            for (let k = 0; k < j; k++) {
+                sum -= m[i * size + k] * m[j * size + k];
+            }
+            if (i === j && !(sum > 0)) {
+                return null;
+            }
+            m[i * size + j] = i === j ? Math.sqrt(sum) : sum / m[j * size + j];
+        }
+    }
+    return m;
+}
+
+function solve(factor: Float64Array, size: number, features: Float32Array, now: Float32Array, every: number): Float64Array {
+    const out = new Float64Array(size);
+    for (let r = 0; r < now.length; r += every) {
+        const wanted = now[r] > 0 ? 0.5 : -0.5;
+        for (let i = 0, at = r * size; i < size; i++) {
+            out[i] += wanted * features[at + i];
+        }
+    }
+    for (let i = 0; i < size; i++) {
+        for (let k = 0; k < i; k++) {
+            out[i] -= factor[i * size + k] * out[k];
+        }
+        out[i] /= factor[i * size + i];
+    }
+    for (let i = size - 1; i >= 0; i--) {
+        for (let k = i + 1; k < size; k++) {
+            out[i] -= factor[k * size + i] * out[k];
+        }
+        out[i] /= factor[i * size + i];
+    }
+    return out;
+}
+const RIDGE = 3e-4;
+const ROUNDS = 3;
+
+/**
+ * Undoes blur, shake and the way the camera mixes colours. The first reading is mostly right; from it
+ * the weights of each dot's surroundings, in all colours, that explain it best are learned, and so on.
+ */
+function sharpen(planes: readonly GreyPicture[], projection: Projection, layout: RoundLayout, level: readonly Level[]): Float32Array[] {
+    const { cells } = layout;
+    const steps = [-1.3, -0.65, 0, 0.65, 1.3].flatMap((x) => [-1.3, -0.65, 0, 0.65, 1.3].map((y) => [x, y])).filter(([x, y]) => Math.hypot(x, y) < (planes.length === 1 ? 2 : 1.4));
+    const size = steps.length * planes.length + 1;
+    const features = new Float32Array(cells.length * size);
+    const { width, height } = planes[0];
+    const [a, b, c, d, e, f, g, h] = projection;
+    for (let i = 0; i < cells.length; i++) {
+        const row = i * size;
+        features[row + size - 1] = 1;
+        for (let s = 0; s < steps.length; s++) {
+            const x = cells[i].x + steps[s][0];
+            const y = cells[i].y + steps[s][1];
+            const w = g * x + h * y + 1;
+            const px = (a * x + b * y + c) / w;
+            const py = (d * x + e * y + f) / w;
+            const ix = Math.floor(px);
+            const iy = Math.floor(py);
+            if (!(ix >= 0 && iy >= 0 && ix < width - 1 && iy < height - 1)) {
+                continue;
+            }
+            const at = iy * width + ix;
+            const tx = px - ix;
+            const ty = py - iy;
+            for (let p = 0; p < planes.length; p++) {
+                const { data } = planes[p];
+                const light = (LINEAR[data[at]] * (1 - tx) + LINEAR[data[at + 1]] * tx) * (1 - ty) + (LINEAR[data[at + width]] * (1 - tx) + LINEAR[data[at + width + 1]] * tx) * ty;
+                features[row + p * steps.length + s] = (level[p].cut[i] - light) / level[p].wide[i];
+            }
+        }
+    }
+    // A part of the cells is enough to learn from.
+    const every = Math.max(1, Math.floor(cells.length / 4500));
+    const factor = factorise(features, size, every);
+    return level.map(({ dark }) => {
+        const now = dark.slice();
+        for (let round = 0; factor && round < ROUNDS; round++) {
+            const weights = solve(factor, size, features, now, every);
+            const step = round < ROUNDS - 1 ? every : 1;
+            for (let i = 0; i < now.length; i += step) {
+                let sum = 0;
+                for (let k = 0, at = i * size; k < size; k++) {
+                    sum += weights[k] * features[at + k];
+                }
+                now[i] = sum;
+            }
+        }
+        return now;
     });
 }
 
-function unpack(level: Float32Array, layout: RoundLayout): Uint8Array | null {
-    const mask = noiseBits(level.length - layout.sync, MASK_SEED);
-    const { blocks, bytes, sync } = layout;
+/** First reading of a colour code: what each camera colour says about each screen colour, learned from the fixed cells. */
+function separate(level: readonly Level[], layout: RoundLayout): Level[] {
+    const { start } = layout;
+    const size = level.length + 1;
+    const features = Float32Array.from({ length: layout.cells.length * size }, (_, i) => (i % size < level.length ? level[i % size].dark[Math.floor(i / size)] : 1));
+    const factor = factorise(features.subarray(0, start * size), size, 1);
+    if (!factor) {
+        return [...level];
+    }
+    const tones = fixedTones(layout);
+    return level.map((own, p) => {
+        const weights = solve(factor, size, features, Float32Array.from(tones, (tone) => ((tone >> p) & 1) - 0.5), 1);
+        return { ...own, dark: own.dark.map((_, i) => weights.reduce((sum, weight, k) => sum + weight * features[i * size + k], 0)) };
+    });
+}
+
+function unpack(level: readonly Float32Array[], layout: RoundLayout): Uint8Array | null {
+    const each = layout.cells.length - layout.start;
+    const mask = noiseBits(each * layout.planes, MASK_SEED);
+    const { blocks, bytes, start } = layout;
     const words = blocks.map(({ length }) => new Uint8Array(length));
     const trust = blocks.map(({ length }) => new Float32Array(length));
     for (let n = 0; n < bytes; n++) {
         const block = blocks.length - 1 - (n % blocks.length);
-        const place = Math.floor(n / blocks.length);
+        const slot = Math.floor(n / blocks.length);
         let byte = 0;
         let weakest = Infinity;
         for (let i = 0; i < 8; i++) {
-            const value = level[sync + n * 8 + i];
-            byte = (byte << 1) | ((value > 0 ? 1 : 0) ^ mask[n * 8 + i]);
+            const place = n * 8 + i;
+            const value = level[Math.floor(place / each)][start + (place % each)];
+            byte = (byte << 1) | ((value > 0 ? 1 : 0) ^ mask[place]);
             weakest = Math.min(weakest, Math.abs(value));
         }
-        words[block][place] = byte;
-        trust[block][place] = weakest;
+        words[block][slot] = byte;
+        trust[block][slot] = weakest;
     }
     const framed = new Uint8Array(layout.capacity + 6);
     let at = 0;
@@ -337,22 +496,31 @@ export interface RoundReading {
 }
 
 /** Finds and reads one round code in a grey picture. Everything comes from the picture alone. */
-export function decodeRound(picture: GreyPicture, looks: readonly RoundLook[] = ['lines', 'rays']): RoundReading {
+export function decodeRound(picture: GreyPicture, looks: readonly RoundLook[] = ['lines', 'rays'], formats: readonly RoundFormat[] = FORMATS): RoundReading {
     let seen = false;
     // Small marks need the sharp picture, large ones in poor light the smooth one.
-    for (const reach of [1, 2, 0, 3]) {
-        const reading = attempt(picture, smooth(picture, reach), looks);
-        if (reading.content) {
-            return reading;
+    for (const reach of picture.width * picture.height > 480_000 ? [-1, 1, 2, 0, 3] : [1, 2, 0, 3]) {
+        const marks = findMarks(reach < 0 ? halve(picture) : smooth(picture, reach));
+        if (reach < 0) {
+            for (const mark of marks) {
+                mark.x = mark.x * 2 + 0.5;
+                mark.y = mark.y * 2 + 0.5;
+                mark.cell *= 2;
+            }
         }
-        seen ||= reading.seen;
+        refine(marks, picture);
+        const reading = attempt(picture, marks, looks, formats);
+        // A code that was clearly found but not read does not get better by looking for it again.
+        if (reading.content || reading.match > 0.8) {
+            return { seen: true, content: reading.content };
+        }
+        seen ||= reading.match > 0;
     }
     return { seen, content: null };
 }
 
-function attempt(picture: GreyPicture, soft: GreyPicture, looks: readonly RoundLook[]): RoundReading {
-    const marks = findMarks(soft, darkness(soft));
-    const layouts = looks.flatMap((look) => FORMATS.map((format) => layoutOf(format, look)));
+function attempt(picture: GreyPicture, marks: readonly Mark[], looks: readonly RoundLook[], formats: readonly RoundFormat[]): { match: number; content: Uint8Array | null } {
+    const layouts = looks.flatMap((look) => formats.filter((format) => !format.colour || picture.colour).map((format) => layoutOf(format, look)));
     const found: { match: number; projection: Projection; layout: RoundLayout }[] = [];
     for (let a = 0; a < marks.length; a++) {
         for (let b = a + 1; b < marks.length; b++) {
@@ -390,10 +558,13 @@ function attempt(picture: GreyPicture, soft: GreyPicture, looks: readonly RoundL
     }
     found.sort((a, b) => b.match - a.match);
     for (const { projection, layout } of found.slice(0, 3)) {
-        const content = unpack(levels(readCells(picture, projection, layout, layout.cells.length), layout), layout);
+        const planes = (layout.planes === 3 && picture.colour ? picture.colour : [picture.data]).map((data) => ({ data, width: picture.width, height: picture.height }));
+        const own = planes.map((plane) => levels(readCells(plane, projection, layout, layout.cells.length), layout));
+        const level = layout.planes === 3 ? separate(own, layout) : own;
+        const content = unpack(sharpen(planes, projection, layout, level), layout) ?? unpack(level.map(({ dark }) => dark), layout);
         if (content) {
-            return { seen: true, content };
+            return { match: 1, content };
         }
     }
-    return { seen: found.length > 0, content: null };
+    return { match: found[0]?.match ?? 0, content: null };
 }

@@ -6,8 +6,10 @@ let state = 99;
 const random = () => (state = (state * 1103515245 + 12345) % 2147483648) / 2147483648;
 const bytes = (n: number) => Uint8Array.from({ length: n }, () => Math.floor(random() * 256));
 
+const MIX = [[0.78, 0.18, 0.04], [0.14, 0.72, 0.14], [0.04, 0.24, 0.72]];
+
 /** A photo of the code: turned, tilted, unevenly lit, a little noisy. `mirror` swaps left and right. */
-function photo({ layout, bits }: RoundCode, { turn = 0, tilt = 0, mirror = false } = {}) {
+function photo({ layout, bits }: RoundCode, { turn = 0, tilt = 0, mirror = false, mix = MIX } = {}) {
     const side = 700;
     const { cells, marks, format } = layout;
     const near = new Map<string, number[]>();
@@ -23,6 +25,7 @@ function photo({ layout, bits }: RoundCode, { turn = 0, tilt = 0, mirror = false
         }
     });
     const data = new Uint8Array(side * side);
+    const colour = [0, 1, 2].map(() => new Uint8Array(side * side));
     const scale = (2.5 * format.outer) / side;
     for (let py = 0; py < side; py++) {
         for (let px = 0; px < side; px++) {
@@ -31,15 +34,23 @@ function photo({ layout, bits }: RoundCode, { turn = 0, tilt = 0, mirror = false
             const depth = 1 + (tilt * v) / (2.5 * format.outer);
             const x = (u * Math.cos(turn) + v * Math.sin(turn)) / depth;
             const y = (v * Math.cos(turn) - u * Math.sin(turn)) / depth;
-            const dark = near.get(key(x, y))?.some((i) => Math.hypot(cells[i].x - x, cells[i].y - y) < 0.42)
-                || marks.some(([mx, my]) => {
-                    const far = Math.hypot(mx - x, my - y);
-                    return far < 1.5 || (far > 2.5 && far < 3.5);
-                });
-            data[py * side + px] = (dark ? 30 : 190) * (0.6 + (0.4 * px) / side) + random() * 20;
+            const cell = near.get(key(x, y))?.find((i) => Math.hypot(cells[i].x - x, cells[i].y - y) < 0.42);
+            const mark = marks.some(([mx, my]) => {
+                const far = Math.hypot(mx - x, my - y);
+                return far < 1.5 || (far > 2.5 && far < 3.5);
+            });
+            const tone = mark ? 7 : cell === undefined ? 0 : bits[cell];
+            const light = 0.6 + (0.4 * px) / side;
+            const screen = [1, 2, 4].map((bit) => (tone & bit ? 0.02 : 0.75) * light);
+            // Every sensor colour also sees some of the others.
+            mix.forEach((share, p) => {
+                const seen = share[0] * screen[0] + share[1] * screen[1] + share[2] * screen[2];
+                colour[p][py * side + px] = 255 * seen ** (1 / 2.2) + random() * 12;
+            });
+            data[py * side + px] = 0.3 * colour[0][py * side + px] + 0.6 * colour[1][py * side + px] + 0.1 * colour[2][py * side + px];
         }
     }
-    return { data, width: side, height: side };
+    return { data, colour, width: side, height: side };
 }
 
 describe('repair bytes', () => {
@@ -67,6 +78,22 @@ describe('round code', () => {
         }
     });
 
+    it('reads three bits per dot from a colour code, and refuses it without the colours', () => {
+        for (const format of FORMATS.filter((item) => item.colour)) {
+            const content = bytes(layoutOf(format, 'lines').capacity);
+            const picture = photo(encodeRound(content, 'lines', format), { turn: 0.5, tilt: 0.15 });
+            expect(decodeRound(picture).content).toEqual(content);
+            expect(decodeRound({ ...picture, colour: undefined }).content).toBeNull();
+        }
+    });
+
+    it('learns the colours of a camera that mixes them badly', () => {
+        const format = FORMATS.find((item) => item.colour)!;
+        const content = bytes(layoutOf(format, 'lines').capacity);
+        const mix = [[0.5, 0.3, 0.06], [0.24, 0.56, 0.12], [0.06, 0.34, 0.34]];
+        expect(decodeRound(photo(encodeRound(content, 'lines', format), { mix })).content).toEqual(content);
+    });
+
     it('reads turned and tilted, in any direction', () => {
         const content = bytes(300);
         for (const turn of [0.4, 1.7, 3.1, 4.6]) {
@@ -77,7 +104,7 @@ describe('round code', () => {
     it('mends covered cells, and gives nothing when too much is gone', () => {
         const content = bytes(300);
         const code = encodeRound(content);
-        const spoil = (share: number) => ({ ...code, bits: code.bits.map((bit, i) => (i > code.layout.sync && random() < share ? 1 - bit : bit)) });
+        const spoil = (share: number) => ({ ...code, bits: code.bits.map((bit, i) => (i > code.layout.sync && random() < share ? 7 - bit : bit)) });
         expect(decodeRound(photo(spoil(0.01))).content).toEqual(content);
         expect(decodeRound(photo(spoil(0.2)))).toEqual({ seen: true, content: null });
     });
@@ -95,9 +122,9 @@ describe('round code', () => {
         expect(encodeRound(new Uint8Array(0)).layout.format.name).toBe('S');
     });
 
-    it('draws one path for the data and four marks', () => {
+    it('draws the data and four marks', () => {
         const svg = roundSvg(encodeRound(bytes(40)), { accent: '#b5430f' });
-        expect(svg.match(/<g /g)).toHaveLength(4);
+        expect(svg.match(/<g transform/g)).toHaveLength(4);
         expect(svg).not.toContain('NaN');
         expect(svg.match(/#b5430f/g)).toHaveLength(1);
     });

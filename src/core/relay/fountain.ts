@@ -15,7 +15,7 @@ const HASH = 32;
 const MAGIC = 0x41;
 const VERSION = 1;
 const MIN_BLOCK = 32;
-const MAX_BLOCK = 2900;
+const MAX_BLOCK = 4096;
 const MAX_BLOCKS = 1600;
 /** So many well-formed frames of another payload in a row mean the sender changed. */
 const SWITCH_AFTER = 3;
