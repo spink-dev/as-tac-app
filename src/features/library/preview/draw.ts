@@ -229,9 +229,30 @@ function drawMark(ctx: CanvasRenderingContext2D, type: MarkerType, color: string
         ctx.fillRect(x - 0.9, y - 0.9, 1.8, 1.8);
         return;
     }
-    const r = (type === 'poi' ? 2.4 : 5.5) * size;
+    if (type === 'poi') {
+        // As quiet as on the map: a plan can have a hundred of them.
+        const half = Math.max(0.9, 1.5 * size);
+        ctx.fillStyle = 'rgb(150 158 168 / 0.9)';
+        ctx.fillRect(x - half, y - half, half * 2, half * 2);
+        return;
+    }
+    const r = 5.5 * size;
+    if (type === 'hq') {
+        // A flag whose pole stands on the point, as on the map.
+        ctx.lineWidth = Math.max(1, 1.6 * size);
+        ctx.strokeStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x, y - r * 2.6);
+        ctx.lineTo(x + r * 2, y - r * 1.8);
+        ctx.lineTo(x, y - r);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.stroke();
+        return;
+    }
     ctx.beginPath();
-    if (type === 'unit' || type === 'hq') {
+    if (type === 'unit') {
         ctx.rect(x - r * 1.25, y - r * 0.85, r * 2.5, r * 1.7);
     } else if (type === 'enemy' || type === 'danger') {
         ctx.moveTo(x, y - r * 1.25);

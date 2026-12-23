@@ -25,6 +25,24 @@ interface Item {
 }
 
 /** ⌘K: find any object, tool or action by typing. */
+/** Whole name first, then its beginning, then the beginning of a word: «Gelände» is the panel, not «814 Testgelände». */
+export function bestFirst<T extends { label: string; meta?: string }>(items: T[], q: string): T[] {
+    const rank = ({ label, meta }: T): number => {
+        const name = label.toLowerCase();
+        if (name === q) {
+            return 0;
+        }
+        if (name.startsWith(q)) {
+            return 1;
+        }
+        if (name.split(/[\s·:/(-]+/).some((word) => word.startsWith(q))) {
+            return 2;
+        }
+        return name.includes(q) ? 3 : `${name} ${(meta ?? '').toLowerCase()}`.includes(q) ? 4 : 5;
+    };
+    return items.map((item) => ({ item, rank: rank(item) })).filter((entry) => entry.rank < 5).sort((a, b) => a.rank - b.rank).map((entry) => entry.item);
+}
+
 export function CommandPalette() {
     const t = useT();
     const open = useUi((state) => state.palette);
@@ -102,8 +120,7 @@ export function CommandPalette() {
 
     const results = useMemo(() => {
         const q = query.trim().toLowerCase();
-        const filtered = q ? items.filter((item) => `${item.label} ${item.meta ?? ''}`.toLowerCase().includes(q)) : items.filter((item) => item.group === 'actions');
-        return filtered.slice(0, 40);
+        return (q ? bestFirst(items, q) : items.filter((item) => item.group === 'actions')).slice(0, 40);
     }, [items, query]);
 
     if (!open) {

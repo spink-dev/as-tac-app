@@ -3,6 +3,7 @@ import { buildSnapIndex, snapToBase, snapToPlan } from '../../src/map/snap';
 import { idsInBox, pathTouchesBox, selectable } from '../../src/map/select';
 import { clipCenter, makeClip, placeClip } from '../../src/core/clipboard';
 import { draftInfo } from '../../src/features/workspace/draftInfo';
+import { bestFirst } from '../../src/features/workspace/CommandPalette';
 import { bindingFor, eventCombo, formatCombo } from '../../src/core/shortcuts/registry';
 import { createLayer, createProject, createTeam } from '../../src/core/model/factory';
 import { useProject } from '../../src/core/store/project';
@@ -190,5 +191,12 @@ describe('zoom keys', () => {
         expect(eventCombo(key({ key: '-' }))).toBe(bindingFor('view.zoomOut', {}));
         expect(eventCombo(key({ key: '+', ctrlKey: true }))).toBe('mod+plus');
         expect(formatCombo('plus')).toBe('+');
+    });
+});
+
+describe('search results', () => {
+    it('puts the exact name first, then beginnings, then the rest in their order', () => {
+        const items = [{ label: '814 Testgelände' }, { label: 'Funk', meta: 'Gelände' }, { label: 'Altes Gelände' }, { label: 'Geländeprofil' }, { label: 'Gelände' }, { label: 'Live' }];
+        expect(bestFirst(items, 'gelände').map((item) => item.label)).toEqual(['Gelände', 'Geländeprofil', 'Altes Gelände', '814 Testgelände', 'Funk']);
     });
 });
