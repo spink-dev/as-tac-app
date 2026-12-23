@@ -741,7 +741,7 @@
 }
 
 .crosshair {
-    position: fixed;
+    position: absolute;
     left: 50%;
     top: 50%;
     width: 22px;
@@ -848,8 +848,6 @@
         justify-content: center;
     }
 
-    .topbar__undo,
-    .topbar__search,
     .live-badge__text {
         display: none;
     }
@@ -1183,11 +1181,6 @@
     .ws-bottom {
         bottom: calc(var(--safe-bottom) + 72px);
         max-width: calc(100vw - 16px);
-    }
-
-    .ws[data-mode='plan'] .readout {
-        bottom: calc(var(--safe-bottom) + 72px);
-        display: none;
     }
 
     .hintbar {
@@ -1884,7 +1877,8 @@ input.layer-row__name:focus {
 }
 
 .fieldpanel__coord {
-    font-size: var(--fs-lg);
+    font-size: 1.4375rem;
+    line-height: 1.25;
     font-weight: 650;
     letter-spacing: 0.01em;
 }
@@ -2037,11 +2031,6 @@ input.layer-row__name:focus {
 }
 
 @media (max-width: 760px) {
-    .fieldpanel__coord {
-        font-size: var(--fs-base);
-        white-space: nowrap;
-    }
-
     .briefingbar__name {
         font-size: var(--fs-lg);
     }

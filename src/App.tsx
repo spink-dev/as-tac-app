@@ -1,16 +1,16 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useCallback, useEffect } from 'react';
 import { Toasts } from './ui/components';
-import { openProject, useRoute } from './core/store/route';
+import { onDemand, quietly } from './ui/onDemand';
+import { openProject, showLibrary, takeInterrupted, useRoute } from './core/store/route';
 import { Library } from './features/library/Library';
-import { NewPlanDialog } from './features/library/NewPlanDialog';
-import { AreaDownloadDialog } from './features/areas/AreaDownloadDialog';
-import { ShortcutsDialog } from './features/workspace/ShortcutsDialog';
-import { ImportDialog, importErrorText } from './features/share/ImportDialog';
-import { JoinDialog } from './features/live/JoinDialog';
-import { CreditsDialog } from './features/library/CreditsDialog';
-import { showDialog } from './core/store/dialogs';
-import { decodePlanLink, JOIN_PREFIX, LINK_PREFIX } from './core/files/link';
-import { pruneBackups, startAutosave } from './core/storage/projects';
+import { BaseMapNotice } from './features/share/BaseMap';
+import { DownloadChip } from './features/areas/DownloadChip';
+import { RelayDialogs } from './features/relay/RelayDialogs';
+import { showDialog, useDialogs, type DialogName } from './core/store/dialogs';
+import { LINKS } from './core/links';
+import { startAutosave } from './core/storage/projects';
+import { runMaintenance } from './core/storage/cleanup';
+import { DamagedPlanDialog, SaveBanner, showDamagedPlan } from './features/share/SaveSafety';
 import { recoverFromStaleBuild, registerPwa, takeResume } from './core/pwa';
 import { StaleBuild, UpdatingOverlay, WhatsNewDialog } from './features/update/Update';
 import { onMutationRejected } from './core/store/project';
@@ -19,11 +19,52 @@ import { t } from './i18n';
 
 // A page from an older build may find its files gone after an update: reload into the current one
 // (saved), or, if that already failed once, offer the reload instead of an endless loading screen.
-const Workspace = lazy(() => import('./features/workspace/Workspace').then((module) => ({ default: module.Workspace })).catch((error: unknown) => {
+const loadWorkspace = () => import('./features/workspace/Workspace');
+const Workspace = lazy(() => loadWorkspace().then((module) => ({ default: module.Workspace })).catch((error: unknown) => {
     console.warn('workspace chunk failed to load', error);
     void recoverFromStaleBuild();
     return { default: StaleBuild };
 }));
+
+// The start screen needs none of these: each loads when it first opens, or ahead of that (see `loadAhead`).
+const DIALOGS = {
+    newPlan: onDemand(() => import('./features/library/NewPlanDialog').then((module) => module.NewPlanDialog)),
+    import: onDemand(() => import('./features/share/ImportDialog').then((module) => module.ImportDialog)),
+    areaDownload: onDemand(() => import('./features/areas/AreaDownloadDialog').then((module) => module.AreaDownloadDialog)),
+    join: onDemand(() => import('./features/live/JoinDialog').then((module) => module.JoinDialog)),
+    credits: onDemand(() => import('./features/library/CreditsDialog').then((module) => module.CreditsDialog)),
+    shortcuts: onDemand(() => import('./features/workspace/ShortcutsDialog').then((module) => module.ShortcutsDialog)),
+} satisfies Partial<Record<DialogName, unknown>>;
+
+function LazyDialog({ name }: { name: keyof typeof DIALOGS }) {
+    const open = useDialogs((state) => state.open === name);
+    const { Part } = DIALOGS[name];
+    const close = useCallback(() => {
+        if (useDialogs.getState().open === name) {
+            useDialogs.getState().hide();
+        }
+    }, [name]);
+    return <Part open={open} onFail={close} />;
+}
+
+/** The plan view, the map engine and its worker. */
+async function loadPlanView() {
+    const [, engine] = await Promise.all([loadWorkspace(), import('./map/engine')]);
+    await fetch(engine.workerUrl).then((response) => response.arrayBuffer());
+}
+
+/**
+ * Once the start screen stands, fetch what comes next, so that opening a plan stays as quick as when
+ * everything was in one file: first the way to a new plan, then the plan view, then the rest.
+ */
+async function loadAhead() {
+    await DIALOGS.newPlan.preload();
+    await quietly(loadPlanView);
+    for (const name of ['import', 'areaDownload', 'join', 'credits', 'shortcuts'] as const) {
+        await DIALOGS[name].preload();
+    }
+    await quietly(() => Promise.all([import('./features/relay/SendDialog'), import('./features/relay/ReceiveDialog')]));
+}
 
 type LaunchParams = { files: { getFile: () => Promise<File> }[] };
 
@@ -57,40 +98,66 @@ async function receiveLaunch() {
         params.delete('join');
         const rest = params.toString();
         history.replaceState(null, '', location.pathname + (rest ? `?${rest}` : '') + location.hash);
-        showDialog('join', { code: legacyJoin.slice(0, 16) });
+        receiveJoinCode(legacyJoin);
     }
     await receiveLink();
 }
 
+/** The whole code must be right: a cut or mistyped link says so instead of doing nothing. */
+function receiveJoinCode(text: string) {
+    const code = text.trim().toUpperCase();
+    if (/^[A-HJ-NP-Z2-9]{8}$/.test(code)) {
+        showDialog('join', { code });
+    } else {
+        toast(t('import.errorJoinLink'), { tone: 'danger' });
+    }
+}
+
 async function receiveLink() {
-    if (location.hash.startsWith(JOIN_PREFIX)) {
+    if (location.hash.startsWith(LINKS.join)) {
         // Invite links carry only the code in the fragment (never sent to a server or logged);
         // it goes into the join dialog and is removed from the address bar and history.
-        const code = location.hash.slice(JOIN_PREFIX.length).slice(0, 16);
+        const code = location.hash.slice(LINKS.join.length);
         history.replaceState(null, '', location.pathname + location.search);
-        if (/^[A-Za-z0-9]{4,16}$/.test(code)) {
-            showDialog('join', { code });
+        receiveJoinCode(code);
+        return;
+    }
+    if (location.hash.startsWith(LINKS.view)) {
+        // Public view link: the token stays out of the address bar and history as well.
+        const hash = location.hash;
+        history.replaceState(null, '', location.pathname + location.search);
+        try {
+            const { viewToken } = await import('./core/live/viewLink');
+            showDialog('join', { view: viewToken(hash) ?? '' });
+        } catch (error) {
+            console.warn('view link not opened', error);
+            toast(t('load.failed'), { tone: 'danger' });
         }
         return;
     }
-    if (location.hash.startsWith(LINK_PREFIX)) {
+    if (location.hash.startsWith(LINKS.plan)) {
         const hash = location.hash;
         // Drop the plan from the address bar and history right away.
         history.replaceState(null, '', location.pathname + location.search);
         try {
+            const { decodePlanLink } = await import('./core/files/link');
             const project = await decodePlanLink(hash);
             showDialog('import', { result: { kind: 'project', project, source: 'link', unaligned: [], skipped: 0, missingAssets: 0 } });
         } catch (error) {
             console.warn('plan link rejected', error);
-            toast(importErrorText(error), { tone: 'danger' });
+            const text = await import('./features/share/ImportDialog').then((module) => module.linkErrorText(error), () => t('load.failed'));
+            toast(text, { tone: 'danger' });
         }
     }
 }
 
-/** After reloading into a new version: reopen the plan that was open, in the same mode and privacy view. */
-function resumeAfterUpdate() {
-    const resume = takeResume();
+/** After a reload (an update, a crash, the system ending the app): reopen the plan that was open, in the same mode and privacy view. */
+async function resumePlan() {
+    const resume = takeResume() ?? await takeInterrupted();
     if (!resume) {
+        if (useRoute.getState().route.name === 'restoring') {
+            showLibrary();
+        }
         return;
     }
     const session = resume.mode === 'field'
@@ -98,8 +165,15 @@ function resumeAfterUpdate() {
         : resume.mode === 'briefing'
             ? { mode: 'briefing' as const, tool: 'select' as const, phaseIndex: 0, selection: [], panel: null, sheet: 'closed' as const }
             : {};
-    void openProject(resume.projectId, false, { ...session, streamer: resume.streamer })
-        .catch((error: unknown) => console.warn('could not reopen the plan after the update', error));
+    try {
+        await openProject(resume.projectId, false, { ...session, streamer: resume.streamer });
+    } catch (error) {
+        console.warn('could not reopen the plan after the reload', error);
+        showLibrary();
+        if (error instanceof Error && error.message === 'invalid' && resume.streamer === 'off') {
+            showDamagedPlan({ id: resume.projectId });
+        }
+    }
 }
 
 export function App() {
@@ -115,12 +189,23 @@ export function App() {
                 toast(t('common.rejected'), { tone: 'warn' });
             }
         });
+        // A plan that comes back after a reload needs the plan view at once, not after the start screen.
+        if (useRoute.getState().route.name === 'restoring') {
+            void quietly(loadPlanView);
+        }
+        // The start screen is on the display before more code is parsed.
+        let ahead = 0;
+        const frame = requestAnimationFrame(() => {
+            ahead = window.setTimeout(() => void loadAhead(), 150);
+        });
         void registerPwa();
         void receiveLaunch();
-        resumeAfterUpdate();
-        const prune = window.setTimeout(() => void pruneBackups().catch(() => undefined), 15000);
+        void resumePlan();
+        const prune = window.setTimeout(() => void runMaintenance(), 15000);
         return () => {
             window.clearTimeout(prune);
+            cancelAnimationFrame(frame);
+            window.clearTimeout(ahead);
             stop();
             stopRejected();
         };
@@ -130,19 +215,21 @@ export function App() {
         <>
             {route.name === 'library' ? (
                 <Library />
+            ) : route.name === 'restoring' ? (
+                <div className="boot"><span className="muted">AS-TAC</span></div>
             ) : (
                 <Suspense fallback={<div className="boot"><span className="muted">AS-TAC</span></div>}>
                     <Workspace key={route.projectId} />
                 </Suspense>
             )}
-            <NewPlanDialog />
-            <AreaDownloadDialog />
-            <ShortcutsDialog />
-            <ImportDialog />
-            <JoinDialog />
-            <CreditsDialog />
+            {(Object.keys(DIALOGS) as (keyof typeof DIALOGS)[]).map((name) => <LazyDialog key={name} name={name} />)}
+            <RelayDialogs />
             <WhatsNewDialog />
             <UpdatingOverlay />
+            <SaveBanner />
+            <DamagedPlanDialog />
+            <BaseMapNotice />
+            <DownloadChip />
             <Toasts />
         </>
     );

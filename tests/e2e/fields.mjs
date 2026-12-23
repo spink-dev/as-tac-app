@@ -119,6 +119,8 @@ const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, 
 const small = await phone.newPage();
 small.on('pageerror', (error) => errors.push(`phone: ${error.message}`));
 await small.goto(base);
+// On a phone the areas have a tab of their own instead of a place far below the plans.
+await small.locator('.lib__tabs .seg__item').nth(1).click();
 await small.getByTestId('area-catalog').scrollIntoViewIfNeeded();
 check('phone-abroad-opens-on-germany', (await small.getByTestId('area-country').inputValue()) === 'DE');
 const link = small.getByTestId('area-catalog').getByRole('link').first();

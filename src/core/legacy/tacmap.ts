@@ -1,6 +1,6 @@
 import { createLayer, createProject, TEAM_COLORS, uid } from '../model/factory';
 import { LIMITS, MAX, type ControlPoint, type Element, type ImageOverlay, type LngLat, type MarkerType, type Phase, type Project, type Stroke, type Team, type ZoneCategory } from '../model/schema';
-import { cornersFromGeoref, fitControlPoints, georefFromCorners, pixelToLngLat, placeImage, type Corners, type Georef } from '../geo/affine';
+import { bestFit, cornersFromGeoref, fitControlPoints, leaveOneOut, georefFromCorners, pixelToLngLat, placeImage, type Corners, type Georef } from '../geo/affine';
 
 /**
  * TacMap 0.12 `.tacmap` → AS-TAC 1.0. TacMap stores everything in image pixels (origin top-left,
@@ -76,14 +76,9 @@ function geoPlacement(map: Raw, width: number, height: number): { corners: Corne
         return null;
     }
     try {
-        let result = fitControlPoints(controlPoints, controlPoints.length >= 4 && calibration.method !== 'similarity' ? 'affine' : 'similarity');
-        const { a, b, d, e } = result.georef.affine;
-        const sum = a * a + b * b + d * d + e * e;
-        const det = Math.abs(a * e - b * d);
-        const root = Math.sqrt(Math.max(0, sum * sum - 4 * det * det));
-        if (result.method === 'affine' && Math.sqrt((sum + root) / 2) / Math.sqrt(Math.max(1e-30, (sum - root) / 2)) > 1.5) {
-            result = fitControlPoints(controlPoints, 'similarity');
-        }
+        const result = calibration.method === 'similarity'
+            ? { ...fitControlPoints(controlPoints, 'similarity'), loo: leaveOneOut(controlPoints, 'similarity') }
+            : bestFit(controlPoints);
         if (!(result.metersPerPixel > 0.005 && result.metersPerPixel < 1000)) {
             return null;
         }
@@ -91,8 +86,8 @@ function geoPlacement(map: Raw, width: number, height: number): { corners: Corne
         if (!validCorners(corners)) {
             return null;
         }
-        const exact = result.method === 'similarity' && controlPoints.length === 2;
-        return { corners, controlPoints, fit: exact ? { method: result.method } : { method: result.method, rmsM: Math.round(result.rmsM * 10) / 10, maxM: Math.round(result.maxM * 10) / 10 } };
+        const m = (value: number) => Math.round(value * 10) / 10;
+        return { corners, controlPoints, fit: { method: result.method, ...(result.loo ? { rmsM: m(result.loo.rmsM), maxM: m(result.loo.maxM) } : {}) } };
     } catch {
         return null;
     }

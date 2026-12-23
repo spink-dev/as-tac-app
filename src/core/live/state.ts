@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { LiveConflict } from './session';
+import type { Trouble } from './errors';
 
 /** `limited`: the server is reachable over HTTP but realtime isn't; changes are polled. */
 export type LiveStatus = 'off' | 'connecting' | 'online' | 'limited' | 'offline' | 'error';
@@ -42,7 +42,10 @@ interface LiveState {
     leaderName: string | null;
     following: boolean;
     error: string | null;
-    conflicts: LiveConflict[];
+    /** The server is reachable but takes nothing at the moment (paused, free quota used up …). */
+    trouble: Trouble | null;
+    /** What other admins are working on, by client id (a hint, forgotten after a while). */
+    editing: Record<string, { name: string; ids: string[]; at: number }>;
     /** A partner's app writes a newer plan format: this device holds its changes until it is updated. */
     outdated: number | null;
 }
@@ -63,10 +66,11 @@ export const useLive = create<LiveState>(() => ({
     missing: [],
     following: false,
     error: null,
-    conflicts: [],
+    trouble: null,
+    editing: {},
     outdated: null,
 }));
 
 export function resetLive() {
-    useLive.setState({ status: 'off', backend: null, remoteId: null, role: null, queued: 0, receiving: null, transfers: {}, missing: [], presence: [], chat: [], unread: 0, leaderId: null, leaderName: null, following: false, error: null, conflicts: [], outdated: null });
+    useLive.setState({ status: 'off', backend: null, remoteId: null, role: null, queued: 0, receiving: null, transfers: {}, missing: [], presence: [], chat: [], unread: 0, leaderId: null, leaderName: null, following: false, error: null, trouble: null, editing: {}, outdated: null });
 }

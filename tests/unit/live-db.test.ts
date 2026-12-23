@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PGlite } from '@electric-sql/pglite';
-import { readFileSync } from 'node:fs';
+import type { PGlite } from '@electric-sql/pglite';
+import { startDb } from './live-db-setup';
 
-/** Runs the real migration under PGlite with Supabase's auth.uid() stubbed from a session setting. */
+/** Runs the real migrations under PGlite with Supabase's auth.uid() stubbed from a session setting. */
 const owner = crypto.randomUUID();
 const admin = crypto.randomUUID();
 const viewer = crypto.randomUUID();
@@ -33,16 +33,12 @@ async function newPlan() {
 }
 
 beforeAll(async () => {
-    db = new PGlite();
-    await db.exec(`create role anon; create role authenticated; create schema auth;
-        create table auth.users(id uuid primary key);
-        create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid$$;
-        grant usage on schema auth, public to authenticated, anon;
-        grant execute on function auth.uid() to authenticated, anon;`);
+    db = await startDb();
+    // This file makes many plans with one account; the number itself is tested in live-limits.
+    await db.exec('update public.live_settings set plans_anonymous = 50');
     for (const id of [owner, admin, viewer, outsider]) {
-        await db.query('insert into auth.users values ($1)', [id]);
+        await db.query('insert into auth.users (id) values ($1)', [id]);
     }
-    await db.exec(readFileSync('supabase/migrations/20261108000001_live.sql', 'utf8'));
 }, 60000);
 
 afterAll(async () => {
@@ -152,8 +148,13 @@ describe('live invites and removal', () => {
         await expect(db.query('select public.live_unban($1, $2)', [plan, viewer])).rejects.toThrow('forbidden');
         await as(owner);
         await db.query('select public.live_unban($1, $2)', [plan, viewer]);
+        // The code they knew was closed by the removal; a new one lets them back in.
         await as(viewer);
-        expect((await db.query<{ r: { role: string } }>("select public.live_redeem_invite($1, 'x') as r", [viewerCode])).rows[0].r.role).toBe('viewer');
+        await expect(db.query("select public.live_redeem_invite($1, 'x')", [viewerCode])).rejects.toThrow('invite');
+        await as(owner);
+        const newCode = (await db.query<{ c: string }>("select public.live_create_invite($1, 'viewer') as c", [plan])).rows[0].c;
+        await as(viewer);
+        expect((await db.query<{ r: { role: string } }>("select public.live_redeem_invite($1, 'x') as r", [newCode])).rows[0].r.role).toBe('viewer');
         // A demoted admin can't use the owner's admin code to become admin again.
         await as(owner);
         const adminCode = (await db.query<{ c: string }>("select public.live_create_invite($1, 'admin') as c", [plan])).rows[0].c;
@@ -161,9 +162,9 @@ describe('live invites and removal', () => {
         expect((await db.query<{ r: { role: string } }>("select public.live_redeem_invite($1, 'x') as r", [adminCode])).rows[0].r.role).toBe('viewer');
         // The owner can revoke a code.
         await as(owner);
-        await db.query('select public.live_revoke_invite($1, $2)', [plan, viewerCode]);
+        await db.query('select public.live_revoke_invite($1, $2)', [plan, newCode]);
         await as(outsider);
-        await expect(db.query("select public.live_redeem_invite($1, 'x')", [viewerCode])).rejects.toThrow('invite');
+        await expect(db.query("select public.live_redeem_invite($1, 'x')", [newCode])).rejects.toThrow('invite');
     });
 
     it('keeps 1000 chat messages per plan, independent of other plans', async () => {

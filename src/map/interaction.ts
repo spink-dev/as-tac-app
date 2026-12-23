@@ -1,14 +1,18 @@
 import type { Map as MlMap, MapMouseEvent, MapTouchEvent, PointLike } from 'maplibre-gl';
-import { useUi, DRAW_COLORS, toast, type ToolId } from '../core/store/ui';
+import { useUi, DRAW_COLORS, toast, type InputKind, type SnapCue, type ToolId } from '../core/store/ui';
 import { mutate, useProject } from '../core/store/project';
-import { addElement, canEdit, activeLayerId, existingTeamId } from '../core/actions';
+import { addElement, canEdit, activeLayerId, elementLocked, existingTeamId, toastUndoable } from '../core/actions';
+import { commitDrop } from '../core/live/drop';
+import { newObjectPhases } from '../core/store/phaseFocus';
 import { alignActive } from './align';
 import { uid, nowIso } from '../core/model/factory';
 import type { Element, LngLat, Project, Stroke } from '../core/model/schema';
-import { insertVertex, isLocked, moveVertex, setRadius, simplify, translateElement } from '../core/model/geometry';
+import { insertVertex, moveVertex, setRadius, simplify, translateElement } from '../core/model/geometry';
 import { distanceM } from '../core/geo/geo';
 import { t } from '../i18n';
-import { HIT_LAYERS, INK_LAYER } from './planLayers';
+import { DRAG_LAYERS, HIT_LAYERS, INK_LAYER } from './planLayers';
+import { idsInBox, visibleElements } from './select';
+import { snapBase, snapToBase, snapToPlan } from './snap';
 import { mapRef } from './MapView';
 import { visibleInPhase } from './planFeatures';
 
@@ -23,7 +27,21 @@ interface DragGesture {
     index: number;
     start: LngLat;
     startPoint: Pt;
-    original: Element;
+    /** Everything that moves, as it was when the gesture began. Handles always move exactly one. */
+    originals: Element[];
+    strokes: Stroke[];
+    /** From the finger or cursor to the handle it took hold of, in pixels. */
+    grab: Pt;
+    touch: boolean;
+    /** Started by a long press: the tap that follows on release is not a click. */
+    held: boolean;
+    moved: boolean;
+}
+
+interface BoxGesture {
+    type: 'box';
+    start: Pt;
+    held: boolean;
     moved: boolean;
 }
 
@@ -41,12 +59,38 @@ interface EraseGesture {
     persisted: Set<string>;
 }
 
-type Gesture = DragGesture | InkGesture | EraseGesture;
+type Gesture = DragGesture | BoxGesture | InkGesture | EraseGesture;
 
 const CREATION: ToolId[] = ['marker', 'route', 'zone', 'text', 'bearing', 'measure'];
 const MULTI_POINT: ToolId[] = ['route', 'zone', 'measure', 'bearing'];
-/** Zone fills are never grabbed: a press inside an AO must pan the map. */
-const DRAG_LAYERS = ['plan-markers', 'plan-text', 'plan-line-hit', 'plan-zone-line-hit'];
+const LONG_PRESS_MS = 450;
+/** A dragged point floats this far above the finger, so the finger does not hide it. */
+const TOUCH_LIFT = 56;
+/** From this zoom on paths and buildings attract; further out they lie too close together. */
+const BASE_SNAP_ZOOM = 14;
+
+/** How the last draft point was set: decides whether Enter finishes or adds another one. */
+let lastPointBy: 'pointer' | 'center' = 'pointer';
+/** Crosshair position and point count after the last point set there: the same spot again finishes. */
+let lastCenter: { at: LngLat; count: number } | null = null;
+
+function setInput(input: InputKind) {
+    if (useUi.getState().input !== input) {
+        useUi.setState({ input });
+    }
+}
+
+/** Keyboard work happens at the crosshair, so it has to show. */
+export function markKeyboardInput() {
+    if (useUi.getState().input === 'mouse') {
+        setInput('key');
+    }
+}
+
+/** Touch and narrow windows have no room for the details panel next to the map. */
+function compact(): boolean {
+    return useUi.getState().input === 'touch' || window.matchMedia('(max-width: 760px)').matches;
+}
 
 function ll(event: { lngLat: { lng: number; lat: number } }): LngLat {
     return [event.lngLat.lng, event.lngLat.lat];
@@ -64,28 +108,100 @@ function box(point: Pt, r: number): [PointLike, PointLike] {
     return [[point.x - r, point.y - r], [point.x + r, point.y + r]];
 }
 
-/** Plan element / stroke ids under the pointer, topmost first. */
+const LABEL_LAYERS = ['plan-marker-labels-key', 'plan-marker-labels', 'plan-poi-labels', 'plan-poi-numbers'];
+/** What a placing tool may grab to drag: the objects themselves, not their names. */
+const SYMBOL_LAYERS = DRAG_LAYERS.filter((id) => !LABEL_LAYERS.includes(id));
+
+/**
+ * Plan element / stroke ids under the pointer: symbols and lines, then labels, then zone areas, and
+ * labels of locked objects last. Within each group the topmost comes first.
+ */
 export function hitIds(map: MlMap, point: Pt, includeInk = true, radius = 10, layers = includeInk ? [...HIT_LAYERS, INK_LAYER] : HIT_LAYERS): string[] {
     const features = map.queryRenderedFeatures(box(point, radius), { layers: existingLayers(map, layers) });
-    const ids: string[] = [];
+    const project = useProject.getState().project;
+    const ranks = new Map<string, number>();
     for (const feature of features) {
         const id = feature.properties?.id as string | undefined;
-        if (id && !ids.includes(id) && feature.properties?.session !== 1) {
-            ids.push(id);
+        if (!id || feature.properties?.session === 1) {
+            continue;
         }
+        let rank = feature.layer.id === 'plan-zone-fill' ? 2 : 0;
+        if (LABEL_LAYERS.includes(feature.layer.id)) {
+            const element = project?.elements.find((e) => e.id === id);
+            rank = project && element && elementLocked(project, element) ? 3 : 1;
+        }
+        ranks.set(id, Math.min(rank, ranks.get(id) ?? rank));
     }
-    return ids;
+    return [...ranks].sort((a, b) => a[1] - b[1]).map(([id]) => id);
 }
 
-function hitHandle(map: MlMap, point: Pt): { role: string; index: number; id: string } | null {
+/** Nearest edit handle within reach; real corners win over the "new corner" handles between them. */
+function hitHandle(map: MlMap, point: Pt, radius: number): { role: string; index: number; id: string; grab: Pt } | null {
     if (!map.getLayer('edit-handles')) {
         return null;
     }
-    const feature = map.queryRenderedFeatures(box(point, 14), { layers: ['edit-handles'] })[0];
-    if (!feature?.properties) {
+    let best: { role: string; index: number; id: string; grab: Pt } | null = null;
+    let bestScore = Infinity;
+    for (const feature of map.queryRenderedFeatures(box(point, radius), { layers: ['edit-handles'] })) {
+        if (feature.geometry.type !== 'Point') {
+            continue;
+        }
+        const at = map.project(feature.geometry.coordinates as LngLat);
+        const role = String(feature.properties.role);
+        const score = Math.hypot(at.x - point.x, at.y - point.y) + (role === 'mid' ? 10 : 0);
+        if (score < bestScore) {
+            bestScore = score;
+            best = { role, index: Number(feature.properties.index ?? 0), id: String(feature.properties.id), grab: { x: at.x - point.x, y: at.y - point.y } };
+        }
+    }
+    return best;
+}
+
+function sameSpot(a: LngLat | undefined, b: LngLat | undefined): boolean {
+    return Boolean(a && b && a[0] === b[0] && a[1] === b[1]);
+}
+
+/** What `p` snaps to: own points first, then building corners and paths of the basemap. */
+function snapFor(map: MlMap, p: LngLat, options: { alt?: boolean; exclude?: ReadonlySet<string>; marker?: boolean } = {}): SnapCue | null {
+    const ui = useUi.getState();
+    const project = useProject.getState().project;
+    if (!project || !ui.snap || options.alt || ui.streamer !== 'off') {
         return null;
     }
-    return { role: String(feature.properties.role), index: Number(feature.properties.index ?? 0), id: String(feature.properties.id) };
+    const zoom = map.getZoom();
+    const metersPerPixel = (40075016.686 * Math.cos((p[1] * Math.PI) / 180)) / (512 * 2 ** zoom);
+    const radiusM = (ui.input === 'mouse' ? 10 : 18) * metersPerPixel;
+    const points = ui.draft?.tool === ui.tool ? ui.draft.points : [];
+    const last = points[points.length - 1];
+    const own = snapToPlan(p, { elements: visibleElements(project), draft: points.slice(0, -1), exclude: options.exclude, markers: !options.marker }, radiusM);
+    if (own && !sameSpot(own.p, last)) {
+        return own;
+    }
+    const index = zoom >= BASE_SNAP_ZOOM ? snapBase() : null;
+    const base = index ? snapToBase(p, index, radiusM) : null;
+    return base && !sameSpot(base.p, last) ? base : null;
+}
+
+function snapForTool(map: MlMap, p: LngLat, alt = false): SnapCue | null {
+    const { tool } = useUi.getState();
+    return tool === 'text' || !CREATION.includes(tool) ? null : snapFor(map, p, { alt, marker: tool === 'marker' });
+}
+
+function showCue(cue: SnapCue | null) {
+    const current = useUi.getState().snapCue;
+    if (current !== cue && !(current && cue && current.kind === cue.kind && sameSpot(current.p, cue.p))) {
+        useUi.setState({ snapCue: cue });
+    }
+}
+
+let cueTimer = 0;
+/** After a tap there is no hovering cursor: show briefly what the point snapped to. */
+function flashCue(cue: SnapCue | null) {
+    window.clearTimeout(cueTimer);
+    showCue(cue);
+    if (cue) {
+        cueTimer = window.setTimeout(() => showCue(null), 900);
+    }
 }
 
 /** Where ink drawn right now would go. `null`: drawing is not allowed. */
@@ -114,9 +230,19 @@ function finishCreated(id: string, shiftKey: boolean) {
     }
     const project = useProject.getState().project;
     const ui = useUi.getState();
-    const back = (project?.settings.returnToSelect ?? true) !== shiftKey;
-    ui.set(back ? { tool: 'select', draft: null } : { draft: null });
-    ui.select([id]);
+    // By touch the tool stays armed until «Fertig»: several objects in a row need no trip to the dock.
+    const back = ui.input !== 'touch' && (project?.settings.returnToSelect ?? true) !== shiftKey;
+    ui.set(back ? { tool: 'select', draft: null, snapCue: null } : { draft: null });
+    if (compact()) {
+        ui.set({ selection: [id], panel: null, sheet: 'closed' });
+    } else {
+        ui.select([id]);
+    }
+    ui.set({ placedId: id });
+}
+
+export function canFinish(tool: ToolId, points: number): boolean {
+    return tool === 'zone' ? points >= 3 : (tool === 'route' || tool === 'measure') && points >= 2;
 }
 
 export function finishDraft(shiftKey = false) {
@@ -127,6 +253,10 @@ export function finishDraft(shiftKey = false) {
         return;
     }
     const points = draft.points;
+    if (!canFinish(draft.tool, points.length)) {
+        // Too few points yet: keep them rather than throw them away.
+        return;
+    }
     if (draft.tool === 'measure') {
         ui.set({ measure: points, draft: null });
         return;
@@ -195,7 +325,8 @@ function addDraftPoint(map: MlMap, p: LngLat, point: Pt, shiftKey: boolean) {
     if (tool === 'measure' && ui.measure && !ui.draft) {
         ui.set({ measure: null });
     }
-    ui.set({ draft: { ...draft, points: [...draft.points, p] } });
+    // Without a cursor the open leg starts to follow the crosshair again once the map moves.
+    ui.set({ draft: { ...draft, points: [...draft.points, p], hover: ui.input === 'mouse' ? draft.hover : undefined } });
 }
 
 function createPointElement(p: LngLat, shiftKey: boolean) {
@@ -239,7 +370,7 @@ function commitStroke(target: InkTarget, stroke: Stroke) {
             return;
         }
         mutate(t('tool.draw'), (draft) => {
-            draft.drawings.push({ ...stroke, layerId: layer });
+            draft.drawings.push({ ...stroke, layerId: layer, ...newObjectPhases(project) });
         });
     }
 }
@@ -284,33 +415,61 @@ function erasableAt(map: MlMap, point: Pt, radius: number, target: InkTarget): {
     return { session: [], persisted: project.drawings.filter((s) => !s.briefingOnly && usable(s) && near(s)).map((s) => s.id) };
 }
 
-/** Only geometry is written back, so a peer's concurrent label or style edit survives a drag. */
-function commitGeometry(next: Element) {
-    mutate(t('common.edit'), (draft) => {
-        const target = draft.elements.find((item) => item.id === next.id) as Record<string, unknown> | undefined;
-        if (!target) {
-            return;
+function placeWithTool(map: MlMap, p: LngLat, screen: Pt, shiftKey: boolean) {
+    const { tool } = useUi.getState();
+    if (tool === 'marker' || tool === 'text') {
+        createPointElement(p, shiftKey);
+    } else if (MULTI_POINT.includes(tool)) {
+        addDraftPoint(map, p, screen, shiftKey);
+    }
+}
+
+/** Sets a point, marker or text where the crosshair is: the «Hier setzen» button and the Enter key. */
+export function placeAtCenter(shiftKey = false): boolean {
+    const map = mapRef.current;
+    const { tool } = useUi.getState();
+    if (!map || !CREATION.includes(tool) || (tool !== 'measure' && !canEdit())) {
+        return false;
+    }
+    const c = map.getCenter();
+    const raw: LngLat = [c.lng, c.lat];
+    const { draft } = useUi.getState();
+    if (draft && lastPointBy === 'center' && lastCenter?.count === draft.points.length && sameSpot(lastCenter.at, raw) && canFinish(draft.tool, draft.points.length)) {
+        finishDraft(shiftKey);
+        return true;
+    }
+    const cue = snapForTool(map, raw);
+    lastPointBy = 'center';
+    flashCue(cue);
+    const p = cue?.p ?? raw;
+    placeWithTool(map, p, map.project(p), shiftKey);
+    lastCenter = { at: raw, count: useUi.getState().draft?.points.length ?? 0 };
+    return true;
+}
+
+/** Enter on the map: finish what was drawn with the pointer, otherwise set or pick at the crosshair. */
+export function enterOnMap(shiftKey: boolean): boolean {
+    const map = mapRef.current;
+    const ui = useUi.getState();
+    if (!map) {
+        return false;
+    }
+    if (ui.draft && lastPointBy === 'pointer' && ui.input !== 'key') {
+        // Drawn with the pointer and no key has moved the map since: a point at the crosshair would be far off.
+        if (canFinish(ui.draft.tool, ui.draft.points.length)) {
+            finishDraft(shiftKey);
         }
-        switch (next.kind) {
-            case 'marker':
-            case 'text':
-                target.pos = next.pos;
-                break;
-            case 'route':
-                target.points = next.points;
-                break;
-            case 'bearing':
-                target.start = next.start;
-                target.end = next.end;
-                break;
-            case 'zone':
-                target.shape = next.shape;
-                if (next.labelPos) {
-                    target.labelPos = next.labelPos;
-                }
-                break;
+        return true;
+    }
+    markKeyboardInput();
+    if (ui.tool === 'select') {
+        const id = hitIds(map, map.project(map.getCenter()))[0];
+        if (id) {
+            ui.select([id]);
         }
-    });
+        return Boolean(id);
+    }
+    return placeAtCenter(shiftKey);
 }
 
 let abortActive: (() => boolean) | null = null;
@@ -325,13 +484,25 @@ export function installInteraction(map: MlMap): () => void {
     let releasedAt = 0;
     let lastClick: { x: number; y: number; ids: string[]; index: number } | null = null;
     let spacePan = false;
+    let touchAt = -Infinity;
+    let hold: { timer: number; at: Pt } | null = null;
+
+    /** Browsers send mouse events after a tap; they are the same tap, not a mouse. */
+    const fromTouch = () => performance.now() - touchAt < 800;
+
+    function clearHold() {
+        if (hold) {
+            window.clearTimeout(hold.timer);
+            hold = null;
+        }
+    }
 
     const canvas = map.getCanvasContainer();
 
     function applyToolState() {
         const { tool } = useUi.getState();
         const inking = (tool === 'draw' || tool === 'erase') && inkTarget() !== null;
-        if ((inking && !spacePan) || gesture?.type === 'drag' && gesture.moved) {
+        if ((inking && !spacePan) || (gesture?.type === 'drag' && (gesture.moved || gesture.held)) || gesture?.type === 'box') {
             map.dragPan.disable();
         } else {
             map.dragPan.enable();
@@ -345,12 +516,13 @@ export function installInteraction(map: MlMap): () => void {
     }
 
     function abort(): boolean {
+        clearHold();
         if (!gesture) {
             return false;
         }
         const ui = useUi.getState();
         gesture = null;
-        ui.set({ override: null, draft: ui.draft?.tool === 'draw' ? null : ui.draft });
+        ui.set({ override: null, groupOverride: null, box: null, snapCue: null, draft: ui.draft?.tool === 'draw' ? null : ui.draft });
         stopWindowWatch();
         applyToolState();
         return true;
@@ -370,7 +542,53 @@ export function installInteraction(map: MlMap): () => void {
         window.removeEventListener('blur', onWindowBlur);
     }
 
-    function startPress(event: MapMouseEvent | MapTouchEvent): boolean {
+    /** Take hold of one object, or of the whole selection it belongs to. */
+    function beginDrag(id: string, p: LngLat, point: Pt, touch: boolean, held: boolean): boolean {
+        const project = useProject.getState().project;
+        if (!project) {
+            return false;
+        }
+        const { selection } = useUi.getState();
+        const ids = new Set(selection.includes(id) ? selection : [id]);
+        const locked = lockedLayers(project);
+        const originals = project.elements.filter((element) => ids.has(element.id) && !elementLocked(project, element));
+        const strokes = project.drawings.filter((stroke) => ids.has(stroke.id) && !locked.has(stroke.layerId ?? project.layers[0]?.id ?? ''));
+        if (![...originals, ...strokes].some((item) => item.id === id)) {
+            return false;
+        }
+        gesture = { type: 'drag', kind: 'element', id, index: 0, start: p, startPoint: point, originals, strokes, grab: { x: 0, y: 0 }, touch, held, moved: false };
+        startWindowWatch();
+        return true;
+    }
+
+    /** A finger resting on an object takes hold of it; on empty map it opens a selection box («Mehrere»). */
+    function armHold(id: string | undefined, p: LngLat, point: Pt) {
+        clearHold();
+        if (!id && !useUi.getState().multi) {
+            return;
+        }
+        const timer = window.setTimeout(() => {
+            hold = null;
+            const ui = useUi.getState();
+            if (gesture || !canEdit()) {
+                return;
+            }
+            if (id) {
+                if (!ui.selection.includes(id)) {
+                    ui.set({ selection: ui.multi ? [...ui.selection, id] : [id] });
+                }
+                beginDrag(id, p, point, true, true);
+            } else {
+                gesture = { type: 'box', start: point, held: true, moved: false };
+                startWindowWatch();
+            }
+            applyToolState();
+            navigator.vibrate?.(15);
+        }, LONG_PRESS_MS);
+        hold = { timer, at: point };
+    }
+
+    function startPress(event: MapMouseEvent | MapTouchEvent, touch: boolean): boolean {
         const ui = useUi.getState();
         const project = useProject.getState().project;
         if (!project || gesture || alignActive()) {
@@ -392,15 +610,18 @@ export function installInteraction(map: MlMap): () => void {
         if (!canEdit() || ui.override) {
             return false;
         }
-        const locked = lockedLayers(project);
-        const defaultLayer = project.layers[0]?.id;
-        const selectedWithHandles = ui.tool === 'select' && ui.selection.length === 1;
-        if (selectedWithHandles) {
-            const handle = hitHandle(map, point);
+        if (!touch && ui.tool === 'select' && (event.originalEvent as MouseEvent).shiftKey) {
+            gesture = { type: 'box', start: point, held: false, moved: false };
+            startWindowWatch();
+            return true;
+        }
+        const single = ui.selection.length === 1 ? ui.selection[0] : null;
+        if (ui.tool === 'select' && single) {
+            const handle = hitHandle(map, point, touch ? 24 : 14);
             const element = handle ? project.elements.find((e) => e.id === handle.id) : undefined;
-            if (handle && element && !isLocked(element, locked, defaultLayer)) {
+            if (handle && element && !elementLocked(project, element)) {
                 const kind: DragKind = handle.role === 'mid' ? 'mid' : handle.role === 'radius' ? 'radius' : handle.role === 'move' ? 'element' : 'vertex';
-                gesture = { type: 'drag', kind, id: element.id, index: handle.index, start: p, startPoint: point, original: element, moved: false };
+                gesture = { type: 'drag', kind, id: element.id, index: handle.index, start: p, startPoint: point, originals: [element], strokes: [], grab: handle.grab, touch, held: false, moved: false };
                 startWindowWatch();
                 return true;
             }
@@ -409,22 +630,30 @@ export function installInteraction(map: MlMap): () => void {
         if (drafting || (ui.tool !== 'select' && !project.settings.directManipulation)) {
             return false;
         }
-        const handleOwned = selectedWithHandles ? project.elements.find((e) => e.id === ui.selection[0]) : undefined;
-        const ownsGeometry = handleOwned && (handleOwned.kind === 'route' || handleOwned.kind === 'zone' || handleOwned.kind === 'bearing');
-        // A selected line/zone is moved by its handles only, so it never blocks grabbing a marker on top of it.
-        const ids = hitIds(map, point, false, 8, DRAG_LAYERS).filter((id) => !(ownsGeometry && id === handleOwned.id));
-        // Prefer the element the user selected (e.g. after tap-cycling to a lower one).
-        const preferred = ids.find((id) => ui.selection.includes(id)) ?? ids[0];
-        const element = project.elements.find((e) => e.id === preferred);
-        if (!element || isLocked(element, locked, defaultLayer)) {
-            return false;
+        const inkSelected = project.drawings.some((stroke) => ui.selection.includes(stroke.id));
+        const ids = hitIds(map, point, false, touch ? 14 : 8, ui.tool !== 'select' ? SYMBOL_LAYERS : inkSelected ? [...DRAG_LAYERS, INK_LAYER] : DRAG_LAYERS).filter((id) => {
+            const element = project.elements.find((e) => e.id === id);
+            if (!element) {
+                return ui.tool === 'select' && ui.selection.includes(id);
+            }
+            return !elementLocked(project, element) && (ui.tool === 'select' || element.kind === 'marker' || element.kind === 'text');
+        });
+        // A selected line or zone comes last, so it never blocks grabbing a marker on top of it.
+        const own = ids.find((id) => id === single && !['marker', 'text'].includes(project.elements.find((e) => e.id === id)?.kind ?? ''));
+        const others = ids.filter((id) => id !== own);
+        // Prefer what the user selected (e.g. after tap-cycling to a lower one).
+        const selected = others.find((id) => ui.selection.includes(id));
+        if (touch) {
+            // A swipe over an object the user did not choose is meant for the map.
+            const chosen = selected ?? own;
+            if (!chosen) {
+                armHold(others[0], p, point);
+                return false;
+            }
+            return beginDrag(chosen, p, point, true, false);
         }
-        if (ui.tool !== 'select' && element.kind !== 'marker' && element.kind !== 'text') {
-            return false;
-        }
-        gesture = { type: 'drag', kind: 'element', id: element.id, index: 0, start: p, startPoint: point, original: element, moved: false };
-        startWindowWatch();
-        return true;
+        const grabbed = selected ?? others[0] ?? own;
+        return grabbed ? beginDrag(grabbed, p, point, false, false) : false;
     }
 
     function collectErase(state: EraseGesture, point: Pt) {
@@ -440,6 +669,7 @@ export function installInteraction(map: MlMap): () => void {
     function moveTo(event: MapMouseEvent | MapTouchEvent) {
         const p = ll(event);
         const point = event.point;
+        const alt = Boolean((event.originalEvent as MouseEvent).altKey);
         if (gesture?.type === 'ink') {
             const last = gesture.screen[gesture.screen.length - 1];
             if (Math.hypot(point.x - last[0], point.y - last[1]) >= 2) {
@@ -453,34 +683,79 @@ export function installInteraction(map: MlMap): () => void {
             collectErase(gesture, point);
             return;
         }
+        if (gesture?.type === 'box') {
+            const { start } = gesture;
+            gesture.moved ||= Math.hypot(point.x - start.x, point.y - start.y) >= 4;
+            if (gesture.moved) {
+                useUi.getState().set({ box: { x0: start.x, y0: start.y, x1: point.x, y1: point.y } });
+            }
+            return;
+        }
         if (gesture?.type === 'drag') {
-            if (!gesture.moved && Math.hypot(point.x - gesture.startPoint.x, point.y - gesture.startPoint.y) < 4) {
-                return;
-            }
-            if (!gesture.moved) {
-                gesture.moved = true;
-                map.dragPan.disable();
-            }
-            let next: Element;
-            if (gesture.kind === 'element') {
-                next = translateElement(gesture.original, p[0] - gesture.start[0], p[1] - gesture.start[1]);
-            } else if (gesture.kind === 'vertex') {
-                next = moveVertex(gesture.original, gesture.index, p);
-            } else if (gesture.kind === 'mid') {
-                next = insertVertex(gesture.original, gesture.index, p);
-            } else {
-                next = setRadius(gesture.original, p);
-            }
-            useUi.getState().set({ override: next });
+            dragTo(gesture, p, point, alt);
             return;
         }
         const ui = useUi.getState();
-        if (ui.draft && ui.draft.tool !== 'draw') {
-            ui.set({ draft: { ...ui.draft, hover: p } });
+        if (CREATION.includes(ui.tool)) {
+            const cue = snapForTool(map, p, alt);
+            showCue(cue);
+            if (ui.draft) {
+                ui.set({ draft: { ...ui.draft, hover: cue?.p ?? p } });
+            }
         }
     }
 
+    function dragTo(state: DragGesture, p: LngLat, point: Pt, alt: boolean) {
+        const distance = Math.hypot(point.x - state.startPoint.x, point.y - state.startPoint.y);
+        // A gloved finger never rests quite still: it has to travel further before anything moves.
+        if (!state.moved && distance < (state.touch ? 10 : 4)) {
+            return;
+        }
+        if (!state.moved) {
+            state.moved = true;
+            map.dragPan.disable();
+        }
+        const ui = useUi.getState();
+        const [first] = state.originals;
+        if (state.kind === 'element') {
+            let dLng = p[0] - state.start[0];
+            let dLat = p[1] - state.start[1];
+            let cue: SnapCue | null = null;
+            if (state.originals.length === 1 && state.strokes.length === 0) {
+                if (first.kind === 'marker') {
+                    cue = snapFor(map, [first.pos[0] + dLng, first.pos[1] + dLat], { alt, exclude: new Set([first.id]), marker: true });
+                    if (cue) {
+                        dLng = cue.p[0] - first.pos[0];
+                        dLat = cue.p[1] - first.pos[1];
+                    }
+                }
+                ui.set({ override: translateElement(first, dLng, dLat) });
+            } else {
+                ui.set({
+                    groupOverride: {
+                        elements: state.originals.map((element) => translateElement(element, dLng, dLat)),
+                        strokes: state.strokes.map((stroke) => ({ ...stroke, points: stroke.points.map(([lng, lat]): LngLat => [lng + dLng, lat + dLat]) })),
+                    },
+                });
+            }
+            showCue(cue);
+            return;
+        }
+        const lift = state.touch ? Math.min(1, distance / 40) : 0;
+        const at = map.unproject([point.x + state.grab.x * (1 - lift), point.y + state.grab.y * (1 - lift) - TOUCH_LIFT * lift]);
+        const raw: LngLat = [at.lng, at.lat];
+        if (state.kind === 'radius') {
+            ui.set({ override: setRadius(first, raw) });
+            return;
+        }
+        const cue = snapFor(map, raw, { alt, exclude: new Set([first.id]) });
+        const target = cue?.p ?? raw;
+        ui.set({ override: state.kind === 'vertex' ? moveVertex(first, state.index, target) : insertVertex(first, state.index, target) });
+        showCue(cue);
+    }
+
     function endPress() {
+        clearHold();
         const state = gesture;
         if (!state) {
             return;
@@ -504,41 +779,84 @@ export function installInteraction(map: MlMap): () => void {
                     draft.drawings = draft.drawings.filter((stroke) => !ids.has(stroke.id));
                 });
             }
+        } else if (state.type === 'box') {
+            const project = useProject.getState().project;
+            const rect = ui.box;
+            ui.set({ box: null });
+            if (state.moved && rect && project && canEdit()) {
+                const found = idsInBox(project, rect, (p) => map.project(p));
+                ui.set({ selection: [...new Set([...ui.selection, ...found])] });
+            } else if (!state.held) {
+                releasedAt = 0;
+            }
         } else {
-            const next = ui.override;
-            ui.set({ override: null });
-            if (state.moved && next && canEdit()) {
-                commitGeometry(next);
-                if (!ui.selection.includes(state.id)) {
-                    ui.select([state.id]);
+            const { override, groupOverride } = ui;
+            ui.set({ override: null, groupOverride: null, snapCue: null });
+            const elements = override ? [override] : groupOverride?.elements ?? [];
+            const strokes = groupOverride?.strokes ?? [];
+            if (state.moved && canEdit()) {
+                const before = new Map(state.originals.map((element) => [element.id, element]));
+                const inkBefore = new Map(state.strokes.map((stroke) => [stroke.id, stroke]));
+                const done = commitDrop(
+                    state.kind === 'element' ? t('ws.move') : t('common.edit'),
+                    elements.map((dragged) => ({ start: before.get(dragged.id) ?? dragged, dragged })),
+                    strokes.map((dragged) => ({ start: inkBefore.get(dragged.id) ?? dragged, dragged })),
+                );
+                if (done && state.touch) {
+                    const n = elements.length + strokes.length;
+                    toastUndoable(n > 1 ? t('ws.movedMany', { n }) : t('ws.moved'));
                 }
-            } else if (!state.moved) {
+                if (!ui.selection.includes(state.id)) {
+                    pick([state.id], false);
+                }
+            } else if (!state.moved && !state.held) {
                 releasedAt = 0;
             }
         }
         applyToolState();
     }
 
+    /** By touch the chip shows the choice and the map stays free; the mouse opens the details beside it. */
+    function pick(ids: string[], additive: boolean) {
+        const ui = useUi.getState();
+        const panelOpen = ui.panel !== null && ui.sheet !== 'closed';
+        if (additive || panelOpen || ui.input !== 'touch') {
+            ui.select(ids, additive);
+        } else {
+            ui.set({ selection: ids });
+        }
+    }
+
     const onDown = (event: MapMouseEvent) => {
         if (event.originalEvent.button !== 0) {
             return;
         }
+        if (fromTouch()) {
+            return;
+        }
+        setInput('mouse');
         releasedAt = 0;
-        if (startPress(event)) {
+        if (startPress(event, false)) {
             event.preventDefault();
         }
     };
     const onTouchStart = (event: MapTouchEvent) => {
         releasedAt = 0;
+        touchAt = performance.now();
+        setInput('touch');
         if (event.points.length > 1) {
             abort();
             return;
         }
-        if (startPress(event)) {
+        if (startPress(event, true)) {
             event.preventDefault();
         }
     };
     const onMove = (event: MapMouseEvent) => {
+        if (fromTouch() || (gesture?.type === 'drag' && gesture.touch)) {
+            return;
+        }
+        setInput('mouse');
         if (gesture && (event.originalEvent as MouseEvent).buttons === 0) {
             endPress();
             return;
@@ -546,11 +864,40 @@ export function installInteraction(map: MlMap): () => void {
         moveTo(event);
     };
     const onTouchMove = (event: MapTouchEvent) => {
-        if (event.points.length === 1) {
+        touchAt = performance.now();
+        if (hold && Math.hypot(event.point.x - hold.at.x, event.point.y - hold.at.y) > 10) {
+            clearHold();
+        }
+        // Only a gesture follows the finger; panning the map is not hovering.
+        if (event.points.length === 1 && gesture) {
             moveTo(event);
         }
     };
     const onUp = () => endPress();
+    const onTouchEnd = () => {
+        touchAt = performance.now();
+        endPress();
+    };
+    /** The menu a long press would open belongs to the browser, not to a map. */
+    const onContextMenu = (event: Event) => {
+        if (fromTouch() || gesture) {
+            event.preventDefault();
+        }
+    };
+    /** Without a cursor the crosshair is the pointer: it snaps and pulls the open leg along. */
+    const onMapMove = () => {
+        const ui = useUi.getState();
+        if (ui.input === 'mouse' || gesture || !CREATION.includes(ui.tool)) {
+            return;
+        }
+        const c = map.getCenter();
+        const raw: LngLat = [c.lng, c.lat];
+        const cue = snapForTool(map, raw);
+        showCue(cue);
+        if (ui.draft && ui.draft.points.length > 0) {
+            ui.set({ draft: { ...ui.draft, hover: cue?.p ?? raw } });
+        }
+    };
     const onTouchCancel = () => abort();
 
     const onClick = (event: MapMouseEvent) => {
@@ -572,36 +919,31 @@ export function installInteraction(map: MlMap): () => void {
         if (tool !== 'select' && tool !== 'measure' && !canEdit()) {
             return;
         }
-        if (tool === 'select' || ((tool === 'marker' || tool === 'text') && project.settings.directManipulation && !ui.draft)) {
+        // An armed tool always places; only the select tool picks what is there.
+        if (tool === 'select') {
             const ids = hitIds(map, event.point);
-            const pointHits = tool === 'select' ? ids : ids.filter((id) => {
-                const element = project.elements.find((e) => e.id === id);
-                return element?.kind === 'marker' || element?.kind === 'text';
-            });
-            if (pointHits.length > 0) {
+            if (ids.length > 0) {
                 let index = 0;
-                if (lastClick && Math.hypot(lastClick.x - event.point.x, lastClick.y - event.point.y) < 6 && lastClick.ids.join() === pointHits.join()) {
-                    index = (lastClick.index + 1) % pointHits.length;
+                if (lastClick && Math.hypot(lastClick.x - event.point.x, lastClick.y - event.point.y) < 6 && lastClick.ids.join() === ids.join()) {
+                    index = (lastClick.index + 1) % ids.length;
                 }
-                lastClick = { x: event.point.x, y: event.point.y, ids: pointHits, index };
-                ui.select([pointHits[index]], shiftKey && tool === 'select');
+                lastClick = { x: event.point.x, y: event.point.y, ids, index };
+                pick([ids[index]], shiftKey || ui.multi);
                 return;
             }
-            if (tool === 'select') {
-                lastClick = null;
-                if (ui.selection.length > 0) {
-                    ui.set({ selection: [] });
-                }
-                return;
+            lastClick = null;
+            // While collecting several, a tap beside an object must not lose them all.
+            if (ui.selection.length > 0 && !ui.multi && !shiftKey) {
+                ui.set({ selection: [] });
             }
-        }
-        if (tool === 'marker' || tool === 'text') {
-            createPointElement(p, shiftKey);
             return;
         }
-        if (MULTI_POINT.includes(tool)) {
-            addDraftPoint(map, p, event.point, shiftKey);
+        const cue = snapForTool(map, p, (event.originalEvent as MouseEvent).altKey);
+        lastPointBy = 'pointer';
+        if (ui.input === 'touch') {
+            flashCue(cue);
         }
+        placeWithTool(map, cue?.p ?? p, event.point, shiftKey);
     };
 
     const onDblClick = (event: MapMouseEvent) => {
@@ -638,8 +980,12 @@ export function installInteraction(map: MlMap): () => void {
     map.on('mousemove', onMove);
     map.on('touchmove', onTouchMove);
     map.on('mouseup', onUp);
-    map.on('touchend', onUp);
+    map.on('touchend', onTouchEnd);
     map.on('touchcancel', onTouchCancel);
+    map.on('move', onMapMove);
+    canvas.addEventListener('contextmenu', onContextMenu);
+    // Shift-drag draws our selection box, not MapLibre's zoom box.
+    map.boxZoom.disable();
     map.on('click', onClick);
     map.on('dblclick', onDblClick);
     window.addEventListener('keydown', onKey);
@@ -671,8 +1017,10 @@ export function installInteraction(map: MlMap): () => void {
         map.off('mousemove', onMove);
         map.off('touchmove', onTouchMove);
         map.off('mouseup', onUp);
-        map.off('touchend', onUp);
+        map.off('touchend', onTouchEnd);
         map.off('touchcancel', onTouchCancel);
+        map.off('move', onMapMove);
+        canvas.removeEventListener('contextmenu', onContextMenu);
         map.off('click', onClick);
         map.off('dblclick', onDblClick);
         window.removeEventListener('keydown', onKey);
@@ -695,6 +1043,7 @@ function seedRoute(tool: ToolId, prevTool: ToolId) {
     }
     const element = project.elements.find((e) => e.id === ui.selection[0]);
     if (element?.kind === 'marker' && (element.type === 'unit' || element.type === 'hq') && element.teamId) {
+        lastPointBy = 'pointer';
         ui.set({ draft: { tool: 'route', points: [element.pos], teamId: element.teamId } });
     }
 }

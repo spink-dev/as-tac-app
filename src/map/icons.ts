@@ -1,5 +1,8 @@
 import type { Map as MlMap } from 'maplibre-gl';
+import { renderPlan } from './ref';
 import { getAsset, isRenderableImage, onAssetStored } from '../core/storage/assets';
+import type { Appearance } from '../core/store/prefs';
+import { PALETTES } from './palette';
 
 const RATIO = 2;
 
@@ -12,10 +15,10 @@ const STATUS_COLORS: Record<string, string> = {
     unknown: '#8a9097', enemy: '#d0343c', contested: '#e09a1a', secured: '#2f9d5e', lost: '#5b5f66',
 };
 
-function canvas(size: number) {
+function canvas(width: number, height = width) {
     const c = document.createElement('canvas');
-    c.width = size * RATIO;
-    c.height = size * RATIO;
+    c.width = Math.round(width * RATIO);
+    c.height = Math.round(height * RATIO);
     const ctx = c.getContext('2d') as CanvasRenderingContext2D;
     ctx.scale(RATIO, RATIO);
     ctx.lineJoin = 'round';
@@ -36,7 +39,62 @@ function contrastInk(hex: string): string {
     return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? '#14181b' : '#ffffff';
 }
 
-function drawUnitGlyph(ctx: CanvasRenderingContext2D, symbol: string, x: number, y: number, w: number, h: number, ink: string) {
+/** Lighter version of a colour, for symbols that must carry by brightness alone (red light). */
+function lighten(hex: string, amount: number): string {
+    const n = parseInt(hex.slice(1), 16);
+    const mix = (c: number) => Math.round(c + (255 - c) * amount).toString(16).padStart(2, '0');
+    return `#${mix((n >> 16) & 255)}${mix((n >> 8) & 255)}${mix(n & 255)}`;
+}
+
+/** Transparent margin around a symbol; kept small, since labels keep clear of the whole image. */
+const MARGIN = 2;
+const SYMBOL_SIZE = 30;
+const UNIT_SIZE = 34;
+/** Height of the unit frame as a share of its width. */
+const UNIT_RATIO = 0.68;
+
+/**
+ * Where a symbol touches the ground. Most sit centred on their point; a flag stands on the foot of
+ * its pole and a pin on its tip.
+ */
+export type SymbolAnchor = 'center' | 'hq' | 'flag' | 'pin';
+
+export function symbolAnchor(type: string): SymbolAnchor {
+    return type === 'hq' || type === 'flag' ? type : type === 'custom' ? 'pin' : 'center';
+}
+
+/** `icon-offset` per anchor: moves the image so that its foot or tip lies on the point. */
+export const ANCHOR_OFFSET: Record<SymbolAnchor, [number, number]> = {
+    center: [0, 0],
+    hq: [SYMBOL_SIZE * (0.5 - 0.28), 3 - SYMBOL_SIZE / 2],
+    flag: [SYMBOL_SIZE * (0.5 - 0.28), 2 - SYMBOL_SIZE / 2],
+    pin: [0, 2 - SYMBOL_SIZE / 2],
+};
+
+/**
+ * Distance in px from the ground point that a label must keep to clear its own symbol. MapLibre sets
+ * text about 4 px closer than asked (its baseline shift), which is added here.
+ */
+export function labelClearance(type: string, scale = 1): number {
+    switch (type) {
+        case 'unit':
+            return (UNIT_SIZE * scale * UNIT_RATIO) / 2 + MARGIN + 7;
+        case 'logo':
+            return 20 * scale + 7;
+        case 'enemy':
+            return UNIT_SIZE / 2 + MARGIN + 7;
+        case 'poi':
+            return 11;
+        case 'hq':
+        case 'flag':
+            // The pole stands inside its box: enough to pass beside it as well as below.
+            return SYMBOL_SIZE * 0.28 + MARGIN + 3;
+        default:
+            return symbolAnchor(type) === 'center' ? SYMBOL_SIZE / 2 + MARGIN + 7 : 3 + MARGIN + 4;
+    }
+}
+
+function drawUnitGlyph(ctx: CanvasRenderingContext2D, symbol: string, x: number, y: number, w: number, h: number, ink: string, cutOut = false) {
     ctx.strokeStyle = ink;
     ctx.fillStyle = ink;
     ctx.lineWidth = 2;
@@ -136,10 +194,12 @@ function drawUnitGlyph(ctx: CanvasRenderingContext2D, symbol: string, x: number,
             ctx.closePath();
             ctx.fill();
             ctx.fillStyle = contrastInk(ink);
+            ctx.globalCompositeOperation = cutOut ? 'destination-out' : 'source-over';
             ctx.beginPath();
             ctx.arc(cx - 3, cy - 1, 1.8, 0, Math.PI * 2);
             ctx.arc(cx + 3, cy - 1, 1.8, 0, Math.PI * 2);
             ctx.fill();
+            ctx.globalCompositeOperation = 'source-over';
             break;
         case 'shield':
             ctx.moveTo(cx, y + 1);
@@ -180,33 +240,52 @@ function drawUnitGlyph(ctx: CanvasRenderingContext2D, symbol: string, x: number,
     }
 }
 
-function drawMarker(type: string, color: string, symbol: string, status: string, scale: number) {
-    const base = type === 'unit' || type === 'enemy' ? 34 : type === 'poi' ? 11 : 30;
-    const size = Math.round(base * scale);
-    const { c, ctx } = canvas(size + 6);
-    ctx.translate(3, 3);
-    const s = size;
+const glyphMasks = new Map<string, string>();
+
+/** A unit symbol as a CSS mask (data URL), so interface text colour applies in every appearance. */
+export function glyphMask(symbol: string): string {
+    let url = glyphMasks.get(symbol);
+    if (!url) {
+        const { c, ctx } = canvas(22, 15);
+        drawUnitGlyph(ctx, symbol, 1.5, 1.5, 19, 12, '#000000', true);
+        url = c.toDataURL();
+        glyphMasks.set(symbol, url);
+    }
+    return url;
+}
+
+function drawMarker(type: string, teamColor: string, symbol: string, status: string, scale: number, appearance: Appearance) {
+    const palette = PALETTES[appearance];
+    const line = palette.iconLine;
+    const base = type === 'unit' || type === 'enemy' ? UNIT_SIZE : type === 'poi' ? 11 : SYMBOL_SIZE;
+    const s = Math.round(base * scale);
+    const height = type === 'unit' ? Math.round(s * UNIT_RATIO) : s;
+    const { c, ctx } = canvas(s + 2 * MARGIN, height + 2 * MARGIN);
+    ctx.translate(MARGIN, MARGIN);
+    // Red light leaves only brightness: own units are bright and filled, enemies dark with a bright edge.
+    const color = appearance === 'red' && type !== 'poi' ? lighten(teamColor, 0.45) : teamColor;
     const ink = contrastInk(color);
+    // White would swallow the coloured parts there, since both end up fully bright.
+    const plate = appearance === 'red' ? palette.labelHalo : '#ffffff';
     ctx.lineWidth = 2;
     ctx.strokeStyle = '#ffffff';
     switch (type) {
         case 'unit': {
-            const h = s * 0.68;
-            const y = (s - h) / 2;
             ctx.fillStyle = color;
-            ctx.strokeStyle = '#14181b';
+            ctx.strokeStyle = line;
             ctx.beginPath();
-            ctx.roundRect(1, y, s - 2, h, 3);
+            ctx.roundRect(1, 1, s - 2, height - 2, 3);
             ctx.fill();
             ctx.lineWidth = 1.5;
             ctx.stroke();
-            drawUnitGlyph(ctx, symbol || 'infantry', 6, y + 4, s - 12, h - 8, ink);
+            drawUnitGlyph(ctx, symbol || 'infantry', 6, 5, s - 12, height - 10, ink);
             break;
         }
         case 'enemy': {
-            ctx.fillStyle = color;
-            ctx.strokeStyle = '#14181b';
-            ctx.lineWidth = 1.5;
+            const hollow = appearance === 'red';
+            ctx.fillStyle = hollow ? palette.labelHalo : color;
+            ctx.strokeStyle = hollow ? color : line;
+            ctx.lineWidth = hollow ? 2.5 : 1.5;
             ctx.beginPath();
             ctx.moveTo(s / 2, 1);
             ctx.lineTo(s - 1, s / 2);
@@ -215,12 +294,12 @@ function drawMarker(type: string, color: string, symbol: string, status: string,
             ctx.closePath();
             ctx.fill();
             ctx.stroke();
-            drawUnitGlyph(ctx, symbol || 'infantry', s * 0.33, s * 0.33, s * 0.34, s * 0.34, ink);
+            drawUnitGlyph(ctx, symbol || 'infantry', s * 0.33, s * 0.33, s * 0.34, s * 0.34, hollow ? color : ink);
             break;
         }
         case 'objective': {
-            const ring = STATUS_COLORS[status] ?? color;
-            ctx.fillStyle = '#ffffff';
+            const ring = appearance === 'red' ? color : STATUS_COLORS[status] ?? color;
+            ctx.fillStyle = plate;
             ctx.beginPath();
             ctx.arc(s / 2, s / 2, s / 2 - 2, 0, Math.PI * 2);
             ctx.fill();
@@ -234,8 +313,8 @@ function drawMarker(type: string, color: string, symbol: string, status: string,
             break;
         }
         case 'medic': {
-            ctx.fillStyle = '#ffffff';
-            ctx.strokeStyle = '#14181b';
+            ctx.fillStyle = plate;
+            ctx.strokeStyle = line;
             ctx.lineWidth = 1.5;
             ctx.beginPath();
             ctx.roundRect(2, 2, s - 4, s - 4, 4);
@@ -268,7 +347,7 @@ function drawMarker(type: string, color: string, symbol: string, status: string,
         }
         case 'danger': {
             ctx.fillStyle = color;
-            ctx.strokeStyle = '#14181b';
+            ctx.strokeStyle = line;
             ctx.lineWidth = 1.5;
             ctx.beginPath();
             ctx.moveTo(s / 2, 2);
@@ -284,7 +363,7 @@ function drawMarker(type: string, color: string, symbol: string, status: string,
         }
         case 'hq':
         case 'flag': {
-            ctx.strokeStyle = '#14181b';
+            ctx.strokeStyle = line;
             ctx.lineWidth = 2.5;
             ctx.beginPath();
             ctx.moveTo(s * 0.28, s - 2);
@@ -300,7 +379,7 @@ function drawMarker(type: string, color: string, symbol: string, status: string,
             ctx.lineWidth = 1;
             ctx.stroke();
             if (type === 'hq') {
-                ctx.fillStyle = '#14181b';
+                ctx.fillStyle = line;
                 ctx.beginPath();
                 ctx.arc(s * 0.28, s - 3, 3, 0, Math.PI * 2);
                 ctx.fill();
@@ -309,17 +388,17 @@ function drawMarker(type: string, color: string, symbol: string, status: string,
         }
         case 'poi': {
             ctx.fillStyle = color;
-            ctx.strokeStyle = '#ffffff';
+            ctx.strokeStyle = palette.placeLine;
             ctx.lineWidth = 1.5;
             ctx.beginPath();
-            ctx.roundRect(2, 2, s - 4, s - 4, 2);
+            ctx.roundRect(1, 1, s - 2, s - 2, 2);
             ctx.fill();
             ctx.stroke();
             break;
         }
         default: {
             ctx.fillStyle = color;
-            ctx.strokeStyle = '#14181b';
+            ctx.strokeStyle = line;
             ctx.lineWidth = 1.5;
             ctx.beginPath();
             const r = s * 0.32;
@@ -334,6 +413,21 @@ function drawMarker(type: string, color: string, symbol: string, status: string,
             ctx.fill();
         }
     }
+    return toImage(c);
+}
+
+/** Ring around a selected symbol. An image rather than a circle, so it follows the symbol's offset. */
+function drawRing(color: string) {
+    const { c, ctx } = canvas(52);
+    ctx.beginPath();
+    ctx.arc(26, 26, 24, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.22;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.stroke();
     return toImage(c);
 }
 
@@ -426,7 +520,7 @@ export function installIconFactory(map: MlMap) {
         const stale = map.listImages().filter((id) => id.startsWith(`logo|${hash}|`));
         stale.forEach((id) => map.removeImage(id));
         if (stale.length > 0) {
-            void import('./MapView').then(({ renderPlan }) => renderPlan());
+            renderPlan();
         }
     });
     map.once('remove', stop);
@@ -438,8 +532,10 @@ export function installIconFactory(map: MlMap) {
         try {
             let image: ReturnType<typeof toImage> | null = null;
             if (parts[0] === 'mk') {
-                const [, type, color, symbol, status, scale] = parts;
-                image = drawMarker(type, color, symbol, status, Number(scale) || 1);
+                const [, type, color, symbol, status, scale, appearance] = parts;
+                image = drawMarker(type, color, symbol, status, Number(scale) || 1, appearance in PALETTES ? appearance as Appearance : 'day');
+            } else if (parts[0] === 'ring') {
+                image = drawRing(parts[1]);
             } else if (parts[0] === 'pat') {
                 image = drawPattern(parts[1], parts[2]);
             } else if (parts[0] === 'arrow' || parts[0] === 'head') {
@@ -461,6 +557,6 @@ export function installIconFactory(map: MlMap) {
     });
 }
 
-export function markerIconId(type: string, color: string, symbol = '', status = '', scale = 1): string {
-    return `mk|${type}|${color}|${symbol}|${status}|${scale.toFixed(2)}`;
+export function markerIconId(type: string, color: string, symbol = '', status = '', scale = 1, appearance: Appearance = 'day'): string {
+    return `mk|${type}|${color}|${symbol}|${status}|${scale.toFixed(2)}|${appearance}`;
 }

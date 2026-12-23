@@ -47,10 +47,22 @@ const astacPath = join(dir, download.suggestedFilename());
 await download.saveAs(astacPath);
 check('export-name', download.suggestedFilename().endsWith('.astac'));
 
-// QR for this plan is too large (bundled template) → message; that is expected for event templates.
+// An event plan fits a QR code (compact form) and a link every released version reads.
 await page.getByTestId('share-qr').click();
-await page.waitForTimeout(300);
+await page.waitForSelector('.qr svg');
 await page.screenshot({ path: `${out}/share-panel.png` });
+await page.getByTestId('share-copy-link').click();
+await page.waitForTimeout(300);
+const eventLink = await page.evaluate(() => navigator.clipboard.readText());
+check('event-link-length', eventLink.includes('#plan=') && eventLink.length < 8000);
+const receiver = await context.newPage();
+receiver.on('pageerror', (error) => errors.push(`receiver: ${error.message}`));
+await receiver.goto(eventLink);
+await receiver.getByTestId('import-summary').waitFor({ timeout: 10000 });
+await receiver.getByTestId('import-open').click();
+await receiver.waitForSelector('.maplibregl-canvas');
+check('event-link-elements', (await receiver.evaluate(() => window.__asTacCounts().elements)) === elements);
+await receiver.close();
 
 // Import the file again from the library.
 await page.getByRole('button', { name: 'Zurück' }).first().click();
@@ -138,7 +150,7 @@ await page.getByRole('button', { name: 'Zurück' }).first().click();
 await page.getByRole('button', { name: /Importieren|Datei öffnen/ }).first().click();
 const [chooser2] = await Promise.all([page.waitForEvent('filechooser'), page.getByTestId('import-pick').click()]);
 await chooser2.setFiles(tacPath);
-await page.getByRole('button', { name: 'Weiter' }).click({ timeout: 10000 });
+await page.locator('.dialog').getByRole('button', { name: 'Weiter' }).click({ timeout: 10000 });
 await page.getByTestId('import-summary').waitFor({ timeout: 10000 });
 await page.getByTestId('import-open').click();
 await page.waitForSelector('.maplibregl-canvas');

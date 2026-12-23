@@ -8,8 +8,12 @@ import { usePwa } from '../../core/pwa';
 import { useProject } from '../../core/store/project';
 import { toast, useUi } from '../../core/store/ui';
 import { Button, Empty, Field, Segmented } from '../../ui/components';
-import { createInvite, goLive, loadPictures, myClientId, resolveConflict, sendChat, unlinkLive } from '../../core/live/session';
+import { createInvite, goLive, loadPictures, myClientId, retryNow, sendChat, unlinkLive } from '../../core/live/session';
 import { currentUser, sendMagicLink, signInDevice, supabaseConfigured } from '../../core/live/supabase';
+import { Conflicts } from './Conflicts';
+import { History } from './History';
+import { Members, useLiveAdmin } from './Members';
+import { ViewLink } from './ViewLink';
 import { registerPanel } from '../panels/registry';
 import { QrSvg, appBaseUrl } from '../share/SharePanel';
 import { JOIN_PREFIX } from '../../core/files/link';
@@ -22,7 +26,7 @@ function NotLive() {
     const [email, setEmail] = useState('');
     const [busy, setBusy] = useState(false);
     const configured = supabaseConfigured();
-    const otherAccount = useLive((state) => state.error === 'other-account');
+    const error = useLive((state) => state.error);
     useEffect(() => {
         if (configured) {
             void currentUser().then(setUser).catch(() => setUser(null));
@@ -32,9 +36,9 @@ function NotLive() {
         setBusy(true);
         try {
             await fn();
-        } catch (error) {
-            console.warn('live action failed', error);
-            toast(error instanceof Error && error.message === 'newer' ? t('library.errorNewer') : t('live.failed'), { tone: 'danger' });
+        } catch (reason) {
+            console.warn('live action failed', reason);
+            toast(reason instanceof Error && reason.message === 'newer' ? t('library.errorNewer') : t('live.failed'), { tone: 'danger' });
         } finally {
             setBusy(false);
         }
@@ -42,7 +46,9 @@ function NotLive() {
     return (
         <div className="stack">
             <p className="field__hint">{t('live.lead')}</p>
-            {otherAccount ? <p className="notice notice--warn">{t('live.otherAccount')}</p> : null}
+            {error === 'other-account' ? <p className="notice notice--warn">{t('live.otherAccount')}</p> : null}
+            {error === 'removed' || error === 'ended' ? <p className="notice notice--warn" role="status" data-testid="live-ended">{t(error === 'ended' ? 'live.endedByOwner' : 'live.removed')}</p> : null}
+            <Conflicts />
             <Field label={t('live.displayName')}>
                 <input className="input" maxLength={40} value={displayName} placeholder={t('live.anonymous')} onChange={(event) => usePrefs.getState().set({ displayName: event.target.value })} />
             </Field>
@@ -197,11 +203,13 @@ export function LivePanel() {
     const presence = useLive((state) => state.presence);
     const queued = useLive((state) => state.queued);
     const receiving = useLive((state) => state.receiving);
-    const conflicts = useLive((state) => state.conflicts);
+    const trouble = useLive((state) => state.trouble);
+    const editing = useLive((state) => state.editing);
     const leaderId = useLive((state) => state.leaderId);
     const outdated = useLive((state) => state.outdated);
     const updateStatus = usePwa((state) => state.status);
     const project = useProject((state) => state.project);
+    const members = useLiveAdmin() !== null;
     const [confirmStop, setConfirmStop] = useState(false);
     if (!project) {
         return null;
@@ -211,7 +219,7 @@ export function LivePanel() {
     }
     const me = myClientId();
     const stop = () => {
-        // Unsent changes would be lost with the link: ask once more first.
+        // Unsent changes then stay on this device only: ask once more first.
         if (queued > 0 && !confirmStop) {
             setConfirmStop(true);
             return;
@@ -222,12 +230,18 @@ export function LivePanel() {
             useUi.getState().openPanel(null);
         });
     };
+    /** Names of the objects somebody works on. */
+    const namesOf = (ids: string[]) => {
+        const items: { id: string; label?: string; name?: string; text?: string }[] = [...project.elements, ...project.teams, ...project.images, ...project.phases, ...project.layers];
+        return items.filter((item) => ids.includes(item.id)).map((item) => item.label || item.name || item.text).filter(Boolean).slice(0, 2).join(', ');
+    };
     const admin = role === 'owner' || role === 'admin';
     return (
         <div className="stack" data-testid="live-panel">
             <div className="live-status">
-                <span className={`live-dot live-dot--${status}`} aria-hidden />
-                <strong data-testid="live-status">{receiving !== null ? t('live.receiving', { n: receiving })
+                <span className={`live-dot live-dot--${trouble ? 'offline' : status}`} aria-hidden />
+                <strong data-testid="live-status">{trouble ? t('live.heldQueued', { n: queued })
+                    : receiving !== null ? t('live.receiving', { n: receiving })
                     : status === 'online' || status === 'limited' ? (queued > 0 ? t('live.sending', { n: queued }) : status === 'limited' ? t('live.limited') : t('live.synced'))
                         : status === 'connecting' ? t('live.connecting') : t('live.offlineQueued', { n: queued })}</strong>
                 <span className="spacer" />
@@ -243,30 +257,20 @@ export function LivePanel() {
                     <UpdateAction small />
                 </div>
             ) : null}
-            {conflicts.length > 0 ? (
-                <section className="section">
-                    <div className="section__title">{t('live.conflicts')}</div>
-                    <ul className="conflict-list">
-                        {conflicts.map((conflict) => (
-                            <li key={conflict.id} className="conflict">
-                                <span className="conflict__name">{conflict.label}</span>
-                                <span className="row-gap">
-                                    <Button small variant="ghost" onClick={() => resolveConflict(conflict.id, false)}>{t('live.keepTheirs')}</Button>
-                                    <Button small onClick={() => resolveConflict(conflict.id, true)}>{t('live.keepMine')}</Button>
-                                </span>
-                            </li>
-                        ))}
-                    </ul>
-                    <p className="field__hint">{t('live.conflictNote')}</p>
-                </section>
+            {trouble ? (
+                <div className="notice notice--warn" role="status" data-testid="live-trouble">
+                    <p>{t(`live.trouble.${trouble}`)}</p>
+                    <Button small onClick={() => retryNow()}>{t('live.tryNow')}</Button>
+                </div>
             ) : null}
+            <Conflicts />
             <section className="section">
                 <div className="section__title">{t('live.present', { n: presence.length })}</div>
-                <ul className="people">
+                <ul className="people" data-testid="presence">
                     {presence.map((person) => (
                         <li key={person.clientId} className="person">
                             <span className="face" style={{ background: person.color }} aria-hidden>{person.name.slice(0, 1).toUpperCase()}</span>
-                            <span className="person__name">{person.name}{person.clientId === me ? ` (${t('live.you')})` : ''}</span>
+                            <span className="person__name">{person.name}{person.clientId === me ? ` (${t('live.you')})` : ''}{editing[person.clientId] ? <span className="person__doing">{t('live.editingWhat', { name: namesOf(editing[person.clientId].ids) || t('live.kind.elements') })}</span> : null}</span>
                             {person.clientId === leaderId ? <span className="badge badge--ok">{t('live.leads')}</span> : null}
                             <span className="badge">{t(`live.role.${person.role}`)}</span>
                         </li>
@@ -276,6 +280,9 @@ export function LivePanel() {
             <Pictures />
             {admin ? <Invite /> : <p className="notice">{t('live.viewerLock')}</p>}
             {admin ? <Chat /> : null}
+            <Members onDisconnect={stop} />
+            <ViewLink />
+            <History />
             <p className="field__hint">{t('live.gpsNever')}</p>
             {confirmStop && queued > 0 ? (
                 <div className="notice notice--warn" role="alert">
@@ -285,7 +292,7 @@ export function LivePanel() {
                         <Button small variant="danger" onClick={stop} data-testid="live-stop-confirm">{t('live.stop')}</Button>
                     </span>
                 </div>
-            ) : (
+            ) : members ? null : (
                 <Button variant="ghost" onClick={stop} data-testid="live-stop"><Unplug size={18} /> {t('live.stop')}</Button>
             )}
         </div>

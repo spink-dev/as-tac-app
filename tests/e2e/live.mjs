@@ -146,7 +146,7 @@ await panel(owner, 'Live');
 check('owner-chat', (await owner.locator('.chat__body', { hasText: 'Zug 2 bereit' }).count()) === 1);
 await panel(viewer, 'Live');
 check('viewer-no-chat', (await viewer.locator('.chat__body').count()) === 0);
-check('presence', (await owner.locator('.person').count()) === 3);
+check('presence', (await owner.getByTestId('presence').locator('.person').count()) === 3);
 await owner.screenshot({ path: `${out}/live-owner.png` });
 await viewer.screenshot({ path: `${out}/live-viewer.png` });
 

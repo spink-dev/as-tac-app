@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { plural, translate, type StringKey } from '../../src/i18n';
 import { S } from '../../src/i18n/strings';
+import { colorName } from '../../src/ui/colorNames';
 import { migratePrefs, normalizePrefs, PREFS_VERSION, storedRecord } from '../../src/core/store/prefs';
 
 const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
@@ -19,6 +21,37 @@ describe('string table', () => {
     it('has the same placeholders in both languages', () => {
         const differing = entries.filter(([, [de, en]]) => placeholders(de).join() !== placeholders(en).join()).map(([key]) => key);
         expect(differing).toEqual([]);
+    });
+
+    it('has well-formed word forms (no stray braces or bars once filled in)', () => {
+        const wrong = entries.filter(([key, pair]) => (['de', 'en'] as const).some((locale, i) => {
+            const names = [...pair[i].matchAll(/\{(\w+)/g)].map((match) => match[1]);
+            return [1, 2].some((n) => /[{}|]/.test(translate(locale, key as StringKey, Object.fromEntries(names.map((name) => [name, n])))));
+        })).map(([key]) => key);
+        expect(wrong).toEqual([]);
+    });
+});
+
+describe('singular and plural', () => {
+    it('takes the singular for exactly one', () => {
+        expect([0, 1, 2].map((n) => plural(n, 'Plan', 'Pläne'))).toEqual(['Pläne', 'Plan', 'Pläne']);
+        expect(translate('de', 'layers.elements', { n: 1 })).toBe('1 Objekt');
+        expect(translate('de', 'layers.elements', { n: 0 })).toBe('0 Objekte');
+        expect(translate('en', 'layers.elements', { n: '1' })).toBe('1 object');
+        expect(translate('de', 'teams.deleted', { name: 'Alpha', n: 1 })).toBe('Team «Alpha» gelöscht. 1 Objekt hat keine Teamzuordnung mehr.');
+    });
+
+    it('never reads an inserted name as a word form', () => {
+        expect(translate('de', 'teams.deleted', { name: '{n|a|b}', n: 2 })).toContain('«{n|a|b}»');
+    });
+});
+
+describe('colour names', () => {
+    it('names palette colours and the nearest one for any other', () => {
+        expect(colorName('#2F6FC4')).toBe('color.blue');
+        expect(colorName('#c9383e')).toBe('color.red');
+        expect(colorName('#000000')).toBe('color.black');
+        expect(colorName('nonsense')).toBe('color.custom');
     });
 });
 

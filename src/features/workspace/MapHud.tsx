@@ -1,15 +1,20 @@
 import { useEffect, useState } from 'react';
-import { Minus, Navigation2, Plus } from 'lucide-react';
+import { Minus, Navigation2, PanelRight, Plus, Redo2, Undo2 } from 'lucide-react';
 import { useT } from '../../i18n';
 import { ICON, IconButton } from '../../ui/components';
 import { mapRef, whenMapReady } from '../../map/MapView';
 import { useUi } from '../../core/store/ui';
+import { useProject } from '../../core/store/project';
 import { usePrefs } from '../../core/store/prefs';
+import { useLive } from '../../core/live/state';
 import { toMgrs } from '../../core/geo/mgrs';
 import { formatLngLat } from '../../core/geo/geo';
 import type { LngLat } from '../../core/model/schema';
 import { FieldHudButtons } from '../field/FieldHud';
 import { useCompass } from '../field/compass';
+import { PANELS } from '../panels/registry';
+import { useTerrainHeight } from '../terrain/useTerrainHeight';
+import { LOW, NARROW, useMedia } from './layout';
 
 /** Compass rose that also resets the map to north-up. */
 export function NorthButton() {
@@ -34,23 +39,89 @@ export function NorthButton() {
     );
 }
 
+export function UndoButtons({ tipPos }: { tipPos: 'bottom' | 'left' }) {
+    const t = useT();
+    const canUndo = useProject((state) => state.past.length > 0);
+    const canRedo = useProject((state) => state.future.length > 0);
+    return (
+        <>
+            <IconButton label={t('common.undo')} tipPos={tipPos} disabled={!canUndo} data-testid="undo" onClick={() => {
+                const label = useProject.getState().undo();
+                if (label) {
+                    useUi.getState().toast(`${t('common.undo')}: ${label}`);
+                }
+            }}>
+                <Undo2 {...ICON} />
+            </IconButton>
+            <IconButton label={t('common.redo')} tipPos={tipPos} disabled={!canRedo} data-testid="redo" onClick={() => useProject.getState().redo()}>
+                <Redo2 {...ICON} />
+            </IconButton>
+        </>
+    );
+}
+
+/** The counterpart of the tool rail: every panel by name, one click away. */
+function PanelRail() {
+    const t = useT();
+    const panel = useUi((state) => (state.sheet === 'closed' ? null : state.panel));
+    const unread = useLive((state) => state.unread);
+    return (
+        <nav className="panelrail hud" aria-label={t('ws.panels')} data-testid="panel-rail">
+            {PANELS.map(({ id, label, icon: Icon }) => (
+                <button key={id} id={`rail-${id}`} type="button" className="panelrail__btn" aria-pressed={panel === id} onClick={() => useUi.getState().openPanel(id)}>
+                    <Icon size={18} strokeWidth={1.75} />
+                    <span>{t(label)}</span>
+                    {id === 'live' && unread > 0 ? <span className="tab__badge num">{unread}</span> : null}
+                </button>
+            ))}
+        </nav>
+    );
+}
+
+/** Phones have no room for the rail: one button opens the panels, their tabs lead on from there. */
+function PanelsButton() {
+    const t = useT();
+    const open = useUi((state) => state.panel !== null && state.sheet !== 'closed');
+    return (
+        <div className="hud hud--stack">
+            <IconButton label={t('ws.panels')} tipPos="left" pressed={open} data-panels-button data-testid="panels-button" onClick={() => {
+                const { panel, openPanel } = useUi.getState();
+                openPanel(panel ?? 'layers');
+            }}>
+                <PanelRight {...ICON} />
+            </IconButton>
+        </div>
+    );
+}
+
+export function usePanelRail(): boolean {
+    const narrow = useMedia(NARROW);
+    const low = useMedia(LOW);
+    return !narrow && !low;
+}
+
 export function MapHud() {
     const t = useT();
     const mode = useUi((state) => state.mode);
+    const readOnly = useProject((state) => state.readOnly);
+    const narrow = useMedia(NARROW);
+    const rail = usePanelRail();
+    const editing = mode === 'plan' && !readOnly;
     return (
         <div className="hud-right" data-mode={mode}>
             <div className="hud hud--stack">
                 <NorthButton />
                 <span className="hud__sep only-fine" />
                 <span className="only-fine">
-                    <IconButton label="Zoom +" tipPos="left" onClick={() => mapRef.current?.zoomIn({ duration: 200 })}><Plus {...ICON} /></IconButton>
+                    <IconButton label={t('ws.zoomIn')} tipPos="left" onClick={() => mapRef.current?.zoomIn({ duration: 200 })}><Plus {...ICON} /></IconButton>
                 </span>
                 <span className="only-fine">
-                    <IconButton label="Zoom −" tipPos="left" onClick={() => mapRef.current?.zoomOut({ duration: 200 })}><Minus {...ICON} /></IconButton>
+                    <IconButton label={t('ws.zoomOut')} tipPos="left" onClick={() => mapRef.current?.zoomOut({ duration: 200 })}><Minus {...ICON} /></IconButton>
                 </span>
             </div>
             <FieldHudButtons />
-            <span className="sr-only">{t('mode.plan')}</span>
+            {narrow && editing ? <div className="hud hud--stack"><UndoButtons tipPos="left" /></div> : null}
+            {mode === 'briefing' ? null : rail ? <PanelRail /> : !narrow || !editing ? <PanelsButton /> : null}
         </div>
     );
 }
@@ -62,9 +133,10 @@ function niceScale(metersPerPixel: number, maxPx: number) {
     return { meters: step, px: step / metersPerPixel };
 }
 
-/** Scale bar plus MGRS / lat-lng readout of the cursor (desktop) or map centre (touch). */
+/** Scale bar plus MGRS / lat-lng readout of the cursor (mouse) or the crosshair (touch, keyboard). */
 export function Readout() {
     const cursor = useUi((state) => state.cursor);
+    const input = useUi((state) => state.input);
     const coordFormat = usePrefs((state) => state.coordFormat);
     const set = usePrefs((state) => state.set);
     const [center, setCenter] = useState<LngLat | null>(null);
@@ -79,13 +151,13 @@ export function Readout() {
         map.on('move', update);
         update();
     }), []);
-    const fine = typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches;
-    const point = fine && cursor ? cursor : center;
+    const point = input === 'mouse' && cursor ? cursor : center;
+    const height = useTerrainHeight(point);
     if (!point) {
         return null;
     }
     return (
-        <button type="button" className="readout hud" onClick={() => set({ coordFormat: coordFormat === 'mgrs' ? 'latlng' : 'mgrs' })} title="MGRS ↔ WGS84">
+        <button type="button" className="readout hud" onClick={() => set({ coordFormat: coordFormat === 'mgrs' ? 'latlng' : 'mgrs' })} title="MGRS ↔ WGS84" data-testid="readout">
             {scale ? (
                 <span className="scalebar" aria-label={`${scale.meters} m`}>
                     <span className="scalebar__bar" style={{ width: scale.px }} />
@@ -93,7 +165,7 @@ export function Readout() {
                 </span>
             ) : null}
             <span className="readout__coord data">{coordFormat === 'mgrs' ? toMgrs(point, 5) : formatLngLat(point)}</span>
-            {!fine ? <span className="crosshair" aria-hidden /> : null}
+            {height ? <span className="readout__height num" data-testid="readout-height">▲ {height}</span> : null}
         </button>
     );
 }

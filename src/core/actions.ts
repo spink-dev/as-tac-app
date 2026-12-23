@@ -2,11 +2,14 @@ import type { Draft } from 'immer';
 import { mutate, useProject } from './store/project';
 import { toast, useUi, type ToolId } from './store/ui';
 import { APPEARANCE_ORDER, usePrefs } from './store/prefs';
+import { newObjectPhases } from './store/phaseFocus';
 import { uid, nowIso } from './model/factory';
 import type { Element, LngLat, MarkerType, Project, RouteStyle, ZoneCategory } from './model/schema';
 import { isLocked, translateElement } from './model/geometry';
 import { t } from '../i18n';
 import { elementAnchor } from '../map/planFeatures';
+import { selectable } from '../map/select';
+import { clipboard, clipCenter, makeClip, placeClip, setClipboard, type Clip } from './clipboard';
 
 export const MARKER_TYPES: MarkerType[] = ['unit', 'enemy', 'objective', 'medic', 'respawn', 'danger', 'hq', 'custom', 'poi', 'flag'];
 export const ROUTE_STYLES: RouteStyle[] = ['planned', 'actual', 'alternative', 'boundary'];
@@ -62,7 +65,7 @@ export function addElement(element: Element, label: string): string {
         toast(t('common.locked'), { tone: 'warn' });
         return '';
     }
-    const withLayer = { ...element, layerId };
+    const withLayer = { ...element, layerId, ...newObjectPhases(project) };
     mutate(label, (draft) => {
         draft.elements.push(withLayer as Draft<Element>);
     });
@@ -116,6 +119,8 @@ export function deleteSelection() {
     toastUndoable(removed.size === 1 && name ? t('inspector.deleted', { name }) : t('inspector.deletedMany', { n: removed.size }));
 }
 
+let undoToast: number | null = null;
+
 /**
  * Toast whose Undo reverts exactly the step just made: only while it is still the newest
  * history entry and editing is allowed (not after a switch to field mode).
@@ -123,7 +128,11 @@ export function deleteSelection() {
 export function toastUndoable(message: string) {
     const { past } = useProject.getState();
     const entry = past[past.length - 1];
-    toast(message, {
+    // The offer of the step before is void now: its undo would only say so.
+    if (undoToast !== null) {
+        useUi.getState().dismissToast(undoToast);
+    }
+    undoToast = useUi.getState().toast(message, {
         action: {
             label: t('common.undo'),
             run: () => {
@@ -135,6 +144,13 @@ export function toastUndoable(message: string) {
                 state.undo();
             },
         },
+    });
+    const id = undoToast;
+    const stop = useProject.subscribe((state) => {
+        if (state.past[state.past.length - 1] !== entry) {
+            stop();
+            useUi.getState().dismissToast(id);
+        }
     });
 }
 
@@ -149,28 +165,83 @@ export function canLog(): boolean {
     return Boolean(project) && !readOnly;
 }
 
+/** Adds copies of the clip around `target` as one step and selects them. */
+function insertClip(source: Clip, target: LngLat, label: string): number {
+    const project = useProject.getState().project;
+    const layer = project ? activeLayerId(project) : null;
+    if (!project || !canEdit()) {
+        return 0;
+    }
+    if (!layer) {
+        toast(t('common.locked'), { tone: 'warn' });
+        return 0;
+    }
+    const { elements, strokes } = placeClip(source, project, target, layer);
+    const added = mutate(label, (draft) => {
+        draft.elements.push(...(elements as Draft<Element>[]));
+        draft.drawings.push(...strokes);
+    });
+    if (!added) {
+        return 0;
+    }
+    const ids = [...elements, ...strokes].map((item) => item.id);
+    useUi.getState().set({ selection: ids });
+    return ids.length;
+}
+
 export function duplicateSelection() {
     const project = useProject.getState().project;
-    const { selection } = useUi.getState();
+    const source = project ? makeClip(project, new Set(useUi.getState().selection)) : null;
+    if (source) {
+        const center = clipCenter(source);
+        insertClip(source, [center[0] + 0.00012, center[1] - 0.00008], t('common.duplicate'));
+    }
+}
+
+/** Returns false when there was nothing to copy, so the browser's own copy can run. */
+export function copySelection(): boolean {
+    const project = useProject.getState().project;
+    const source = project ? makeClip(project, new Set(useUi.getState().selection)) : null;
+    if (!source) {
+        return false;
+    }
+    setClipboard(source);
+    toast(t('ws.copied', { n: source.elements.length + source.strokes.length }));
+    return true;
+}
+
+export function cutSelection(): boolean {
+    if (!canEdit() || !copySelection()) {
+        return false;
+    }
+    deleteSelection();
+    return true;
+}
+
+let lastPaste: { source: Clip; target: LngLat; times: number } | null = null;
+
+/** Pastes around `target`; pasting again at the same spot moves each copy aside so none hides another. */
+export function pasteAt(target: LngLat): boolean {
+    const source = clipboard();
+    if (!source || !canEdit()) {
+        return false;
+    }
+    const again = lastPaste?.source === source && lastPaste.target[0] === target[0] && lastPaste.target[1] === target[1] ? lastPaste.times : 0;
+    if (insertClip(source, [target[0] + again * 0.00012, target[1] - again * 0.00008], t('ws.paste')) > 0) {
+        lastPaste = { source, target, times: again + 1 };
+    }
+    return true;
+}
+
+export function selectAll() {
+    const project = useProject.getState().project;
     if (!project || !canEdit()) {
         return;
     }
-    const fallback = activeLayerId(project);
-    const usable = new Set(project.layers.filter((layer) => !layer.locked && layer.visible).map((layer) => layer.id));
-    const copies = project.elements.filter((element) => selection.includes(element.id)).map((element) => ({
-        ...translateElement(element, 0.00012, -0.00008),
-        id: uid('el'),
-        locked: undefined,
-        sourceId: undefined,
-        layerId: usable.has(element.layerId ?? project.layers[0]?.id) ? element.layerId : fallback ?? undefined,
-    }) as Element).filter((element) => element.layerId);
-    if (copies.length === 0) {
-        return;
-    }
-    mutate(t('common.duplicate'), (draft) => {
-        draft.elements.push(...(copies as Draft<Element>[]));
-    });
-    useUi.getState().set({ selection: copies.map((c) => c.id) });
+    const { elements, strokes } = selectable(project);
+    const ui = useUi.getState();
+    ui.setTool('select');
+    ui.set({ selection: [...elements, ...strokes].map((item) => item.id) });
 }
 
 export function toggleLockSelection() {
@@ -201,16 +272,18 @@ export function nudgeSelection(dxPx: number, dyPx: number, unproject: (px: [numb
         return;
     }
     const first = project.elements.find((element) => selection.includes(element.id));
-    if (!first) {
+    const locks = layerLocks(project);
+    const strokes = new Set(project.drawings.filter((stroke) => selection.includes(stroke.id) && !locks.has(stroke.layerId ?? project.layers[0]?.id)).map((stroke) => stroke.id));
+    const anchor = first ? elementAnchor(first) : project.drawings.find((stroke) => strokes.has(stroke.id))?.points[0];
+    if (!anchor) {
         return;
     }
-    const anchor = elementAnchor(first);
     const screen = project0(anchor);
     const target = unproject([screen[0] + dxPx, screen[1] + dyPx]);
     const dLng = target[0] - anchor[0];
     const dLat = target[1] - anchor[1];
     const movable = new Set(project.elements.filter((element) => selection.includes(element.id) && !elementLocked(project, element)).map((element) => element.id));
-    if (movable.size === 0) {
+    if (movable.size + strokes.size === 0) {
         return;
     }
     mutate(t('common.edit'), (draft) => {
@@ -219,6 +292,11 @@ export function nudgeSelection(dxPx: number, dyPx: number, unproject: (px: [numb
                 draft.elements[i] = translateElement(element as Element, dLng, dLat) as Draft<Element>;
             }
         });
+        for (const stroke of draft.drawings) {
+            if (strokes.has(stroke.id)) {
+                stroke.points = stroke.points.map((p) => [p[0] + dLng, p[1] + dLat]);
+            }
+        }
     }, { key: `nudge:${selection.join(',')}` });
 }
 

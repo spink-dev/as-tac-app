@@ -25,7 +25,7 @@ export function SettingsPanel() {
     return (
         <div className="stack">
             <section className="section">
-                <div className="section__title">{t('settings.plan')}</div>
+                <h3 className="section__title">{t('settings.plan')}</h3>
                 <fieldset className="plain stack" disabled={!canEdit()}>
                     <Field label={t('settings.name')}>
                         <NameInput maxLength={MAX.projectName} value={project.name} onCommit={(name) => mutate(t('common.rename'), (draft) => {
@@ -43,8 +43,8 @@ export function SettingsPanel() {
                 </fieldset>
             </section>
             <section className="section">
-                <div className="section__title">{t('streamer.title')}</div>
-                <Segmented block value={streamer} onChange={(value) => {
+                <h3 className="section__title">{t('streamer.title')}</h3>
+                <Segmented block label={t('streamer.title')} value={streamer} onChange={(value) => {
                     // Jump straight to the chosen profile; privacy overlay only, nothing else changes.
                     useUi.getState().set({ streamer: value, streamerInk: value === 'off' ? [] : useUi.getState().streamerInk });
                     toastStreamer(value);
@@ -52,22 +52,24 @@ export function SettingsPanel() {
                 <p className="field__hint">{t('streamer.hint')}</p>
             </section>
             <section className="section">
-                <div className="section__title">{t('settings.device')}</div>
+                <h3 className="section__title">{t('settings.device')}</h3>
                 <Field label={t('settings.language')}>
                     <Segmented block value={prefs.locale} onChange={(locale) => prefs.set({ locale })} options={[{ value: 'de', label: <span lang="de-CH">Deutsch</span> }, { value: 'en', label: <span lang="en">English</span> }]} />
                 </Field>
                 <Field label={t('settings.bearing')}>
                     <Segmented block value={prefs.bearingUnit} onChange={(bearingUnit) => prefs.set({ bearingUnit })} options={[{ value: 'deg', label: t('settings.degrees') }, { value: 'mil', label: t('settings.mils') }]} />
                 </Field>
+                <Field label={t('north.title')} hint={t('north.hint')}>
+                    <Segmented block value={prefs.northRef} onChange={(northRef) => prefs.set({ northRef })} options={[{ value: 'true', label: t('north.true') }, { value: 'grid', label: t('north.grid') }, { value: 'magnetic', label: t('north.magnetic') }]} />
+                </Field>
                 <Field label={t('settings.coords')}>
                     <Segmented block value={prefs.coordFormat} onChange={(coordFormat) => prefs.set({ coordFormat })} options={[{ value: 'mgrs', label: 'MGRS' }, { value: 'latlng', label: 'WGS84' }]} />
                 </Field>
                 <Switch checked={prefs.redMapFilter} onChange={(redMapFilter) => prefs.set({ redMapFilter })}>{t('settings.redFilter')}</Switch>
-                <Field label={t('settings.media')}>
+                <Field label={t('settings.media')} hint={t('settings.mediaHint')}>
                     <Segmented block value={prefs.mediaDownload} onChange={(mediaDownload) => prefs.set({ mediaDownload })} options={[
                         { value: 'auto', label: t('settings.mediaAuto') }, { value: 'wifi', label: t('settings.mediaWifi') }, { value: 'manual', label: t('settings.mediaManual') },
                     ]} />
-                    <span className="field__hint">{t('settings.mediaHint')}</span>
                 </Field>
                 <Field label={t('live.displayName')}>
                     <input className="input" value={prefs.displayName} maxLength={40} onChange={(event) => prefs.set({ displayName: event.target.value })} />
@@ -75,7 +77,7 @@ export function SettingsPanel() {
                 <Button onClick={() => showDialog('shortcuts')}><Keyboard size={18} /> {t('settings.shortcuts')}</Button>
             </section>
             <section className="section">
-                <div className="section__title">{t('update.title')}</div>
+                <h3 className="section__title">{t('update.title')}</h3>
                 <AppInfo />
             </section>
         </div>

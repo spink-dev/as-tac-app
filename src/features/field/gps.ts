@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { LngLat } from '../../core/model/schema';
+import { LIMITS, type LngLat } from '../../core/model/schema';
 import { mapRef, setViewSaveGuard, whenMapReady } from '../../map/MapView';
 import type { MaplibreMap } from '../../map/engine';
 import { mutate, useProject } from '../../core/store/project';
@@ -10,19 +10,32 @@ import { onBeforeUpdate } from '../../core/pwa';
 import { formatDateTime, t } from '../../i18n';
 import { usePrefs } from '../../core/store/prefs';
 import { distanceM } from '../../core/geo/geo';
-import { useCompass } from './compass';
+import { setCompassPlace, useCompass } from './compass';
+import { keepOwnTrack, exportOwnTrack } from './ownTracks';
+import { acceptFix, fitSections, formatSpan, isGap, STALE_MS, USABLE_ACCURACY_M, type Fix } from './logic';
 
 /**
  * Own position, device-local only. Nothing here is written to the plan or sent to peers
  * unless the user explicitly saves a recorded path. While Streamer Safe or a briefing is
  * on, the position is hidden everywhere — including the camera (no follow, no locate).
  */
-export interface Fix {
+export type { Fix };
+
+export interface TrackPoint {
     p: LngLat;
-    accuracy: number;
-    heading: number | null;
-    speed: number | null;
-    at: number;
+    t: string;
+    acc: number;
+}
+
+/** A running recording, in memory only. A gap starts a new segment instead of inventing a line. */
+export interface Recording {
+    startedAt: string;
+    segments: TrackPoint[][];
+    /** Length of the latest gap in ms, and how many there were. */
+    lastGapMs: number;
+    gaps: number;
+    /** Started in a view-only plan: the path stays outside the plan, also if the plan becomes editable meanwhile. */
+    deviceOnly: boolean;
 }
 
 interface GpsState {
@@ -30,7 +43,7 @@ interface GpsState {
     follow: boolean;
     fix: Fix | null;
     error: 'denied' | 'unavailable' | 'timeout' | null;
-    recording: { startedAt: string; points: { p: LngLat; t: string; acc: number }[] } | null;
+    recording: Recording | null;
     /** Set when saving the recording was refused (read-only, limits); offers "discard". */
     saveFailed: boolean;
     now: number;
@@ -39,16 +52,34 @@ interface GpsState {
 export const useGps = create<GpsState>(() => ({ active: false, follow: false, fix: null, error: null, recording: null, saveFailed: false, now: Date.now() }));
 
 // A recording exists only in memory until it is stopped: an update (reload) would lose it.
-onBeforeUpdate(() => (useGps.getState().recording ? t('update.blockedRecording') : null));
+let storing = 0;
+onBeforeUpdate(() => (useGps.getState().recording || storing > 0 ? t('update.blockedRecording') : null));
 
 let watchId: number | null = null;
 /** Last point the camera was centred on by follow: a view around it is the own position. */
 let followedAt: LngLat | null = null;
 let resumeOnVisible = false;
 let ticker = 0;
+/** Last usable fix during a recording; tells standing still (no new point) from a real gap. */
+let lastUsable: Fix | null = null;
+/** The page was hidden since the last usable fix: nobody knows the way in between. */
+let hiddenSince = false;
 
-export const STALE_MS = 30000;
 const MAX_TRACK_POINTS = 50000;
+
+// The declination is taken at the own position, else at the map centre (it varies very slowly).
+setCompassPlace(() => {
+    const own = useGps.getState().fix?.p;
+    if (own) {
+        return own;
+    }
+    const center = mapRef.current?.getCenter();
+    return center ? [center.lng, center.lat] : null;
+});
+
+export function recordedPoints(recording: Recording | null): number {
+    return recording ? recording.segments.reduce((sum, segment) => sum + segment.length, 0) : 0;
+}
 
 export function isStale(fix: Fix | null, now = Date.now()): boolean {
     return !fix || now - fix.at > STALE_MS;
@@ -77,24 +108,46 @@ function followCamera(fix: Fix) {
     map.easeTo({ center: fix.p, bearing, duration: 400 });
 }
 
+/** The recording with this fix added: thinned by distance, split at gaps, never beyond the cap. */
+function record(recording: Recording, fix: Fix): Recording {
+    if (fix.accuracy > USABLE_ACCURACY_M || recordedPoints(recording) >= MAX_TRACK_POINTS) {
+        return recording;
+    }
+    const silence = lastUsable ? fix.at - lastUsable.at : 0;
+    const gap = lastUsable !== null && isGap(silence, distanceM(lastUsable.p, fix.p), fix.accuracy, hiddenSince);
+    lastUsable = fix;
+    hiddenSince = false;
+    const point: TrackPoint = { p: fix.p, t: new Date(fix.at).toISOString(), acc: Math.round(fix.accuracy) };
+    const { segments } = recording;
+    const current = segments[segments.length - 1];
+    if (gap && current) {
+        toast(t('field.gap', { span: formatSpan(silence) }), { tone: 'warn' });
+        return { ...recording, segments: [...segments, [point]], lastGapMs: silence, gaps: recording.gaps + 1 };
+    }
+    const last = current?.[current.length - 1];
+    if (last && distanceM(last.p, fix.p) < Math.max(3, fix.accuracy / 3)) {
+        return recording;
+    }
+    return { ...recording, segments: current ? [...segments.slice(0, -1), [...current, point]] : [[point]] };
+}
+
 function onPosition(position: GeolocationPosition) {
+    const now = Date.now();
     const fix: Fix = {
         p: [position.coords.longitude, position.coords.latitude],
         accuracy: position.coords.accuracy,
         heading: Number.isFinite(position.coords.heading) ? position.coords.heading : null,
         speed: Number.isFinite(position.coords.speed) ? position.coords.speed : null,
-        at: position.timestamp || Date.now(),
+        // A receiver clock ahead of the phone must not make a fix look fresh for longer.
+        at: Math.min(position.timestamp || now, now),
     };
     const state = useGps.getState();
-    let recording = state.recording;
-    // Only reasonably accurate fixes, thinned by distance, and never beyond the schema cap.
-    if (recording && fix.accuracy <= 50 && recording.points.length < MAX_TRACK_POINTS) {
-        const last = recording.points[recording.points.length - 1];
-        if (!last || distanceM(last.p, fix.p) >= Math.max(3, fix.accuracy / 3)) {
-            recording = { ...recording, points: [...recording.points, { p: fix.p, t: new Date(fix.at).toISOString(), acc: Math.round(fix.accuracy) }] };
-        }
+    if (!acceptFix(state.fix, fix)) {
+        // Much worse than the recent one: keep that; it ages visibly and is replaced soon enough.
+        useGps.setState({ error: null, now });
+        return;
     }
-    useGps.setState({ fix, error: null, recording, now: Date.now() });
+    useGps.setState({ fix, error: null, recording: state.recording ? record(state.recording, fix) : null, now });
     if (state.follow) {
         followCamera(fix);
     }
@@ -118,7 +171,7 @@ export function startGps(follow = true) {
         watchId = navigator.geolocation.watchPosition(onPosition, onError, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
     }
     window.clearInterval(ticker);
-    ticker = window.setInterval(() => useGps.setState({ now: Date.now() }), 5000);
+    ticker = window.setInterval(() => useGps.setState({ now: Date.now() }), 1000);
     useGps.setState({ active: true, follow: follow && !positionHidden() });
 }
 
@@ -153,10 +206,33 @@ export function locateOnce() {
 
 export function startRecording() {
     startGps(useGps.getState().follow);
-    useGps.setState({ recording: { startedAt: nowIso(), points: [] }, saveFailed: false });
+    lastUsable = null;
+    hiddenSince = false;
+    useGps.setState({ recording: { startedAt: nowIso(), segments: [], lastGapMs: 0, gaps: 0, deviceOnly: Boolean(useProject.getState().readOnly) }, saveFailed: false });
 }
 
-/** Save (or discard) the recording. Returns true when a track was stored. */
+/**
+ * The path of a plan this device may not edit: kept in the device's own store. The recording ends at
+ * once (the plan may be closing); if storing fails it comes back, or is offered as a file.
+ */
+function storeOnDevice(recording: Recording, segments: TrackPoint[][], projectId: string) {
+    const track = { id: uid('path'), projectId, startedAt: recording.startedAt, endedAt: nowIso(), segments };
+    useGps.setState({ recording: null, saveFailed: false });
+    storing += 1;
+    void keepOwnTrack(track).then(() => {
+        toast(t('field.pathSaved', { n: recordedPoints({ ...recording, segments }) }), { tone: 'ok' });
+    }, (error: unknown) => {
+        console.warn('own path not stored', error);
+        if (useProject.getState().project?.id === projectId && !useGps.getState().recording) {
+            useGps.setState({ recording, saveFailed: true });
+        }
+        toast(t('field.pathSaveFailed'), { tone: 'danger', action: { label: t('field.pathExport'), run: () => void exportOwnTrack(track) } });
+    }).finally(() => {
+        storing -= 1;
+    });
+}
+
+/** Save (or discard) the recording. Returns true when a track was stored, or is being stored on this device. */
 export function stopRecording(save: boolean): boolean {
     const recording = useGps.getState().recording;
     if (!recording) {
@@ -166,22 +242,49 @@ export function stopRecording(save: boolean): boolean {
         useGps.setState({ recording: null, saveFailed: false });
         return false;
     }
-    if (recording.points.length < 2) {
+    // A lone point between two gaps is no path.
+    const recorded = recording.segments.filter((segment) => segment.length > 1);
+    if (recorded.length === 0) {
         useGps.setState({ recording: null, saveFailed: false });
         toast(t('field.trackTooShort'));
         return false;
     }
+    const { project, readOnly } = useProject.getState();
+    if (project && (readOnly || recording.deviceOnly)) {
+        storeOnDevice(recording, recorded, project.id);
+        return true;
+    }
+    // Many gaps must not fill the plan's track limit and get the whole recording refused: the longest
+    // sections are kept. With no slot free at all the save below fails and says so.
+    const free = LIMITS.tracks - (project?.tracks.length ?? 0);
+    const segments = free > 0 ? fitSections(recorded, free) : recorded;
     // Own tracks are local records, not plan edits: no undo step (an undo would delete the path).
     const saved = mutate(t('field.track'), (draft) => {
-        draft.tracks.push({ id: uid('trk'), name: formatDateTime(recording.startedAt, usePrefs.getState().locale), startedAt: recording.startedAt, endedAt: nowIso(), points: recording.points.slice(0, MAX_TRACK_POINTS) });
+        const name = formatDateTime(recording.startedAt, usePrefs.getState().locale);
+        const single = segments.length === 1;
+        // The plan format has no segments: each stretch between two gaps is a track of its own.
+        segments.forEach((points, index) => {
+            draft.tracks.push({
+                id: uid('trk'),
+                name: single ? name : `${name} (${index + 1}/${segments.length})`,
+                startedAt: single ? recording.startedAt : points[0].t,
+                endedAt: single ? nowIso() : points[points.length - 1].t,
+                points: [...points],
+            });
+        });
     }, { noHistory: true });
     if (!saved) {
         useGps.setState({ saveFailed: true });
-        toast(useProject.getState().readOnly ? t('save.readOnlyCopy') : t('field.trackSaveFailed'), { tone: 'warn' });
+        toast(t('field.trackSaveFailed'), { tone: 'warn' });
         return false;
     }
     useGps.setState({ recording: null, saveFailed: false });
-    toast(t('field.trackSaved', { n: recording.points.length }), { tone: 'ok' });
+    const n = segments.reduce((sum, points) => sum + points.length, 0);
+    if (segments.length < recorded.length) {
+        toast(t('field.trackSavedSome', { parts: segments.length, left: recorded.length - segments.length }), { tone: 'warn' });
+        return true;
+    }
+    toast(segments.length === 1 ? t('field.trackSaved', { n }) : t('field.trackSavedParts', { n, parts: segments.length }), { tone: 'ok' });
     return true;
 }
 
@@ -193,6 +296,7 @@ export function stopRecording(save: boolean): boolean {
 export function installGpsLifecycle(): () => void {
     const onVisibility = () => {
         if (document.hidden) {
+            hiddenSince = true;
             resumeOnVisible = useGps.getState().active;
             if (watchId !== null) {
                 navigator.geolocation.clearWatch(watchId);

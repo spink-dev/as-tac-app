@@ -1,7 +1,8 @@
 import { deflateSync } from 'fflate';
 import type { Project } from '../model/schema';
-import { migrateProject } from '../model/migrations';
+import { isJson, migrateProject } from '../model/migrations';
 import { inflateCapped } from './zip';
+import { expandCompact, packCompact } from './compact';
 
 /**
  * Small plans travel inside a link (`#plan=…`, deflate + base64url) so a QR code can carry them.
@@ -11,7 +12,9 @@ export const LINK_PREFIX = '#plan=';
 /** Live invite links: `#join=CODE`. Only the code, and only in the fragment. */
 export const JOIN_PREFIX = '#join=';
 /** Larger QR codes get hard to scan from a phone screen. */
-export const MAX_LINK_PAYLOAD = 1800;
+export const MAX_QR_PAYLOAD = 1800;
+/** What every released version reads; messengers pass links of this length on. */
+export const MAX_LINK_PAYLOAD = 8000;
 const MAX_INFLATED = 2 * 1024 * 1024;
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -51,27 +54,101 @@ export function linkablePlan(project: Project): Project {
             delete copy.anchorImageId;
             return copy;
         }),
+        drawings: project.drawings.map((stroke) => {
+            const copy = { ...stroke };
+            delete copy.anchorImageId;
+            return copy;
+        }),
     };
 }
 
-/** Returns the link, or `null` when the plan is too large for a scannable QR code. */
-export function encodePlanLink(project: Project, base: string): string | null {
-    const json = new TextEncoder().encode(JSON.stringify(linkablePlan(project)));
-    const payload = toBase64Url(deflateSync(json, { level: 9 }));
-    return payload.length <= MAX_LINK_PAYLOAD ? `${base}${LINK_PREFIX}${payload}` : null;
+const REFERENCES = new Set(['layerId', 'teamId', 'elementId', 'formationId']);
+/** 5 decimals: at most 0.6 m off. */
+const round = (value: number) => Math.round(value * 1e5) / 1e5;
+const isPoint = (value: unknown): value is [number, number] => Array.isArray(value) && value.length === 2 && value.every((n) => typeof n === 'number');
+
+/**
+ * The same plan, written shorter: ids inside the plan become running numbers (all references with
+ * them), coordinates are rounded. The id of the plan itself stays. Every version reads the result.
+ */
+export function tidyPlan(project: Project): Project {
+    const plan = linkablePlan(project);
+    const ids = new Map<string, string>();
+    const short = (id: string) => {
+        const known = ids.get(id) ?? ids.size.toString(36);
+        ids.set(id, known);
+        return known;
+    };
+    // Objects first and in order, so their numbers follow from their place in the plan.
+    for (const collection of ['layers', 'teams', 'phases', 'elements', 'drawings', 'log'] as const) {
+        plan[collection].forEach((item) => short(item.id));
+    }
+    const walk = (value: unknown): unknown => {
+        if (isPoint(value)) {
+            return value.map(round);
+        }
+        if (Array.isArray(value)) {
+            return value.map(walk);
+        }
+        if (!isJson(value)) {
+            return value;
+        }
+        return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).map(([key, v]) => {
+            if (key === 'id' || REFERENCES.has(key)) {
+                return [key, short(String(v))];
+            }
+            return [key, key === 'phaseIds' ? (v as string[]).map(short) : walk(v)];
+        }));
+    };
+    const { id, event, settings, view, ...rest } = plan;
+    return {
+        ...walk(rest) as Omit<Project, 'id' | 'event' | 'settings' | 'view'>,
+        id,
+        settings,
+        ...(event ? { event } : {}),
+        ...(view ? { view: { center: [round(view.center[0]), round(view.center[1])], zoom: Math.round(view.zoom * 100) / 100, bearing: Math.round(view.bearing * 10) / 10 } } : {}),
+    };
 }
 
-/** Decode a `#plan=` fragment; inflation is capped (untrusted input). */
+function payload(value: unknown): string {
+    return toBase64Url(deflateSync(new TextEncoder().encode(JSON.stringify(value)), { level: 9 }));
+}
+
+export interface PlanLink {
+    url: string;
+    /** The receiver needs a version that knows the compact form (older ones ask for an update). */
+    needsUpdate: boolean;
+}
+
+/**
+ * The plan as a link for a QR code or for copying, or `null` when it is too large. The form every
+ * version reads is preferred; the compact one is used only where that doesn't fit.
+ */
+export function planLink(project: Project, base: string, target: 'qr' | 'copy'): PlanLink | null {
+    const max = target === 'qr' ? MAX_QR_PAYLOAD : MAX_LINK_PAYLOAD;
+    const tidy = tidyPlan(project);
+    const open = payload(tidy);
+    if (open.length <= max) {
+        return { url: `${base}${LINK_PREFIX}${open}`, needsUpdate: false };
+    }
+    const compact = payload(packCompact(tidy));
+    return compact.length <= max ? { url: `${base}${LINK_PREFIX}${compact}`, needsUpdate: true } : null;
+}
+
+/**
+ * Decode a `#plan=` fragment; inflation is capped (untrusted input). Throws 'link-invalid' (broken),
+ * 'project-invalid', 'project-newer' (needs an update) or 'link-template' (other built-in event data).
+ */
 export async function decodePlanLink(hash: string): Promise<Project> {
-    if (!hash.startsWith(LINK_PREFIX) || hash.length > LINK_PREFIX.length + 8000) {
+    if (!hash.startsWith(LINK_PREFIX) || hash.length > LINK_PREFIX.length + MAX_LINK_PAYLOAD) {
         throw new Error('link-invalid');
     }
-    const compressed = fromBase64Url(hash.slice(LINK_PREFIX.length));
-    let bytes: Uint8Array;
+    let value: unknown;
     try {
-        bytes = await inflateCapped(compressed, MAX_INFLATED);
+        const bytes = await inflateCapped(fromBase64Url(hash.slice(LINK_PREFIX.length)), MAX_INFLATED);
+        value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     } catch {
         throw new Error('link-invalid');
     }
-    return migrateProject(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+    return migrateProject(isJson(value) && 'compact' in value ? expandCompact(value) : value);
 }

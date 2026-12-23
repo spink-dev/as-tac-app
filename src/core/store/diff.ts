@@ -105,6 +105,23 @@ export function applyOps(project: Project, ops: EntityOp[]): void {
     repairReferences(project);
 }
 
+/** An object that was put on another layer because its own is not there. */
+export interface StandIn {
+    projectId: string;
+    collection: 'elements' | 'drawings';
+    entityId: string;
+    /** The layer it names. */
+    layerId: string;
+    standIn: string;
+}
+
+let standInSink: ((report: StandIn) => void) | null = null;
+
+/** Live editing remembers where such objects belong (core/live/homes). */
+export function setStandInSink(sink: ((report: StandIn) => void) | null): void {
+    standInSink = sink;
+}
+
 /** Concurrent deletes can orphan references; point them somewhere valid instead of failing validation. */
 export function repairReferences(project: Project): void {
     if (project.layers.length === 0) {
@@ -116,11 +133,13 @@ export function repairReferences(project: Project): void {
     project.elements.forEach((element, i) => {
         if (element.layerId && !layers.has(element.layerId)) {
             project.elements[i] = { ...element, layerId: fallback };
+            standInSink?.({ projectId: project.id, collection: 'elements', entityId: element.id, layerId: element.layerId, standIn: fallback });
         }
     });
     project.drawings.forEach((stroke, i) => {
         if (stroke.layerId && !layers.has(stroke.layerId)) {
             project.drawings[i] = { ...stroke, layerId: fallback };
+            standInSink?.({ projectId: project.id, collection: 'drawings', entityId: stroke.id, layerId: stroke.layerId, standIn: fallback });
         }
     });
     // Team and image references may legitimately arrive before their target in a live

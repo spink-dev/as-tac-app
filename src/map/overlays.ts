@@ -3,7 +3,9 @@ import { useUi } from '../core/store/ui';
 import { useProject } from '../core/store/project';
 import { usePrefs } from '../core/store/prefs';
 import { canEdit } from '../core/actions';
-import { bearingDeg, circlePolygon, distanceM, formatArea, formatBearing, formatDistance, formatMils, midpoint, pathLengthM, polygonAreaM2 } from '../core/geo/geo';
+import { bearingDeg, circlePolygon, distanceM, formatArea, formatDistance, midpoint, pathLengthM, polygonAreaM2, selfIntersects } from '../core/geo/geo';
+import { bearingLabel } from '../core/geo/bearingLabel';
+import { t } from '../i18n';
 import { radiusHandle } from '../core/model/geometry';
 import type { LngLat } from '../core/model/schema';
 import { EMPTY_FC } from './basemap';
@@ -17,9 +19,8 @@ const point = (coordinates: LngLat, properties: Record<string, unknown> = {}): F
 const line = (coordinates: LngLat[], properties: Record<string, unknown> = {}): F => ({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates } });
 
 function bearingText(a: LngLat, b: LngLat): string {
-    const unit = usePrefs.getState().bearingUnit;
-    const deg = bearingDeg(a, b);
-    return `${unit === 'mil' ? formatMils(deg) : formatBearing(deg)} · ${formatDistance(distanceM(a, b))}`;
+    const { bearingUnit, northRef } = usePrefs.getState();
+    return `${bearingLabel(bearingDeg(a, b), a, bearingUnit, northRef)} · ${formatDistance(distanceM(a, b))}`;
 }
 
 /** Drafts (in-progress geometry), measurements and freehand ink preview. */
@@ -41,7 +42,7 @@ export function renderDraft(map: MlMap) {
         } else if (pts.length >= 2) {
             if (draft.tool === 'zone' && pts.length >= 3) {
                 features.push({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[...pts, pts[0]]] } });
-                features.push(point(pts[pts.length - 1], { text: formatArea(polygonAreaM2(pts)) }));
+                features.push(point(pts[pts.length - 1], { text: selfIntersects(pts) ? t('geo.crosses') : formatArea(polygonAreaM2(pts)) }));
             }
             features.push(line(pts));
             if (draft.tool === 'bearing' || (draft.tool !== 'zone' && pts.length === 2)) {

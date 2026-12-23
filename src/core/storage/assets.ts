@@ -58,13 +58,30 @@ export function isRenderableImage(row: Pick<AssetRow, 'mime'> | undefined | null
 }
 const MAX_ASSET_BYTES = 40 * 1024 * 1024;
 
+/** kv: when each unused picture was first seen unused (see cleanup.ts). */
+export const UNUSED_KEY = 'assets.unused';
+
+/** The stored picture, if any. It is wanted again: the cleanup starts counting anew, before its plan is even saved. */
+function reuse(hash: string): Promise<AssetRow | undefined> {
+    return db.transaction('rw', db.assets, db.kv, async () => {
+        const row = await db.assets.get(hash);
+        const unused = row && (await db.kv.get(UNUSED_KEY))?.value as Record<string, number> | undefined;
+        if (unused && hash in unused) {
+            const rest = { ...unused };
+            delete rest[hash];
+            await db.kv.put({ key: UNUSED_KEY, value: rest });
+        }
+        return row;
+    });
+}
+
 export async function putAsset(blob: Blob, name?: string, extra: Pick<AssetRow, 'width' | 'height'> = {}): Promise<AssetRow> {
     if (blob.size > MAX_ASSET_BYTES) {
         throw new Error('asset-too-large');
     }
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const hash = await sha256Hex(bytes);
-    const existing = await db.assets.get(hash);
+    const existing = await reuse(hash);
     if (existing) {
         return existing;
     }
@@ -90,7 +107,7 @@ export async function putVerifiedAsset(hash: string, bytes: Uint8Array, mime: st
     if (actual !== hash) {
         throw new Error('asset-checksum');
     }
-    if (await db.assets.get(hash)) {
+    if (await reuse(hash)) {
         return;
     }
     const copy = new Uint8Array(bytes.byteLength);

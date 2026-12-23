@@ -1,1 +1,155 @@
 /* Loaded after app.css. Colours only through the tokens in tokens.css. */
+
+/* ---------- Image map alignment: accuracy and pairs ---------- */
+.image-row .list-row__meta {
+    white-space: normal;
+}
+
+.fit-line--warn {
+    color: var(--warn);
+}
+
+.fit-line--danger {
+    color: var(--danger);
+}
+
+.alignbar {
+    max-height: calc(100dvh - 120px);
+    overflow-y: auto;
+}
+
+.alignbar__warn {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    color: var(--warn);
+    font-size: var(--fs-sm);
+}
+
+.alignbar__warn svg {
+    flex: none;
+    margin-top: 2px;
+}
+
+.pairs__summary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    min-height: 36px;
+    color: var(--ink-2);
+    font-size: var(--fs-sm);
+    font-weight: 650;
+    cursor: pointer;
+}
+
+.pairs__summary::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    margin: 0 3px;
+    border-right: 2px solid currentColor;
+    border-bottom: 2px solid currentColor;
+    transform: rotate(-45deg);
+    transition: transform var(--dur-1) var(--ease-out);
+}
+
+.pairs__summary::-webkit-details-marker {
+    display: none;
+}
+
+.pairs[open] > .pairs__summary::before {
+    transform: rotate(45deg);
+}
+
+.pairs__list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));
+    gap: 2px var(--sp-3);
+    max-height: min(200px, 28dvh);
+    margin: var(--sp-1) 0 0;
+    padding: 2px;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.pairs__row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    border-radius: var(--r-sm);
+}
+
+.pairs__row.is-active {
+    background: var(--accent-weak);
+}
+
+.pairs__row.is-suspect {
+    background: var(--danger-weak);
+    color: var(--danger);
+}
+
+.pairs__show {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-width: 0;
+    min-height: 36px;
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: inherit;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: var(--fs-sm);
+    text-align: left;
+    cursor: pointer;
+}
+
+@media (hover: hover) {
+    .pairs__show:hover {
+        background: var(--surface-3);
+    }
+}
+
+@media (pointer: coarse) {
+    .pairs__summary,
+    .pairs__show {
+        min-height: 48px;
+    }
+
+    .pairs__row .icon-btn {
+        min-width: 48px;
+        min-height: 48px;
+    }
+}
+
+/* A phone held sideways: the steps move to the side so that the map stays reachable. */
+@media (max-height: 500px) {
+    .alignbar {
+        position: fixed;
+        right: calc(72px + env(safe-area-inset-right));
+        bottom: calc(8px + env(safe-area-inset-bottom));
+        width: min(320px, 44vw);
+        max-height: calc(100dvh - 84px);
+        padding: var(--sp-2) var(--sp-3) 0;
+    }
+
+    /* «Done» stays in reach while the rest scrolls. */
+    .alignbar__actions {
+        position: sticky;
+        bottom: 0;
+        flex-wrap: nowrap;
+        margin: 0 calc(-1 * var(--sp-3));
+        padding: var(--sp-1) var(--sp-3) var(--sp-2);
+        background: var(--surface);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .pairs__summary::before {
+        transition: none;
+    }
+}

@@ -4,7 +4,8 @@ import type { ControlPoint } from '../model/schema';
  * Event maps that AS-TAC recognises by SHA-256 when a user imports their own copy
  * (e.g. from a TacMap project). The images themselves are NOT shipped with the app.
  * Control points: building corners of the FieldMaps safe zones (as-tac r2) and wind
- * turbine bases, fitted affine. Accuracy is the RMS of the fit, not a survey guarantee.
+ * turbine bases. Accuracy is the leave-one-out error (each point predicted from the others, RMS and
+ * worst point) of the fit that `bestFit` picks for them, not a survey guarantee.
  */
 export interface KnownImage {
     id: string;
@@ -13,6 +14,7 @@ export interface KnownImage {
     height: number;
     controlPoints: ControlPoint[];
     rmsM: number;
+    maxM: number;
 }
 
 export const KNOWN_IMAGES: Record<string, KnownImage> = {
@@ -21,7 +23,8 @@ export const KNOWN_IMAGES: Record<string, KnownImage> = {
         name: 'Mahlwinkel – Dark Emergency 2026',
         width: 1280,
         height: 905,
-        rmsM: 2.6,
+        rmsM: 3.3,
+        maxM: 6.5,
         controlPoints: [
             { px: [191.75, 146.25], lngLat: [11.8149282, 52.3847357] },
             { px: [255, 192], lngLat: [11.8163876, 52.3840809] },
@@ -42,7 +45,8 @@ export const KNOWN_IMAGES: Record<string, KnownImage> = {
         name: 'Mahlwinkel – Mission 24H 2026',
         width: 3510,
         height: 2000,
-        rmsM: 4.8,
+        rmsM: 8,
+        maxM: 11.4,
         controlPoints: [
             { px: [457.3, 530], lngLat: [11.813599, 52.3829089] },
             { px: [1276, 528.3], lngLat: [11.82123, 52.3828796] },

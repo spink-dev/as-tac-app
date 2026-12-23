@@ -1,0 +1,14 @@
+/* A part of the app that is still loading after a tap (src/ui/onDemand.tsx). */
+.on-demand {
+    position: fixed;
+    inset: auto 0 calc(var(--sp-4) + env(safe-area-inset-bottom)) 0;
+    z-index: var(--z-toast);
+    width: max-content;
+    margin-inline: auto;
+    padding: var(--sp-2) var(--sp-4);
+    border-radius: var(--r-md);
+    background: var(--toast);
+    color: var(--toast-ink);
+    box-shadow: var(--shadow-2);
+    font-weight: 550;
+}

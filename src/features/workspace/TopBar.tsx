@@ -1,4 +1,4 @@
-import { ChevronLeft, Command, Compass, Presentation, Redo2, Search, Undo2, PencilRuler } from 'lucide-react';
+import { ChevronLeft, Command, Compass, Presentation, Search, PencilRuler } from 'lucide-react';
 import { useT } from '../../i18n';
 import { useProject } from '../../core/store/project';
 import { useUi, type Mode } from '../../core/store/ui';
@@ -9,16 +9,19 @@ import { AppearanceToggle } from '../../ui/Brand';
 import { UpdateButton } from '../update/Update';
 import { setMode } from './modes';
 import { LiveBadge } from '../live/LiveBadge';
+import { UndoButtons } from './MapHud';
+import { NARROW, useMedia, useMeasured } from './layout';
 
 export function TopBar() {
     const t = useT();
     const name = useProject((state) => state.project?.name ?? '');
     const readOnly = useProject((state) => state.readOnly);
-    const canUndo = useProject((state) => state.past.length > 0);
-    const canRedo = useProject((state) => state.future.length > 0);
     const mode = useUi((state) => state.mode);
     const save = useSaveState((state) => state.state);
     const streamer = useUi((state) => state.streamer);
+    // On the phone undo and redo sit with the map controls, where the thumb is.
+    const narrow = useMedia(NARROW);
+    const measure = useMeasured('--top-h');
 
     const modes: { id: Mode; label: string; icon: typeof Compass }[] = [
         { id: 'plan', label: t('mode.plan'), icon: PencilRuler },
@@ -29,7 +32,7 @@ export function TopBar() {
     const saveText = readOnly === 'copy' ? t('save.readOnlyCopy') : readOnly === 'viewer' ? t('live.viewerLock') : save === 'saving' ? t('save.saving') : save === 'error' ? t('save.error') : t('save.saved');
 
     return (
-        <header className="topbar" data-mode={mode}>
+        <header ref={measure} className="topbar" data-mode={mode}>
             <div className="topbar__left hud">
                 <IconButton label={t('common.back')} tipPos="bottom" onClick={() => void closeProject()} data-testid="back">
                     <ChevronLeft {...ICON} />
@@ -52,20 +55,8 @@ export function TopBar() {
             <div className="topbar__right hud">
                 {streamer !== 'off' ? <span className="badge badge--warn">{t('streamer.title')}</span> : null}
                 <LiveBadge />
-                {mode === 'plan' && !readOnly ? (
-                    <span className="topbar__undo">
-                        <IconButton label={t('common.undo')} tipPos="bottom" disabled={!canUndo} onClick={() => {
-                            const label = useProject.getState().undo();
-                            if (label) {
-                                useUi.getState().toast(`${t('common.undo')}: ${label}`);
-                            }
-                        }}>
-                            <Undo2 {...ICON} />
-                        </IconButton>
-                        <IconButton label={t('common.redo')} tipPos="bottom" disabled={!canRedo} onClick={() => useProject.getState().redo()}>
-                            <Redo2 {...ICON} />
-                        </IconButton>
-                    </span>
+                {mode === 'plan' && !readOnly && !narrow ? (
+                    <span className="topbar__undo"><UndoButtons tipPos="bottom" /></span>
                 ) : null}
                 <IconButton label={t('common.search')} tipPos="bottom" onClick={() => useUi.getState().set({ palette: true })} className="topbar__search">
                     <span className="only-fine"><Command {...ICON} /></span>

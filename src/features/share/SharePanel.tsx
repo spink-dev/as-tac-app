@@ -4,15 +4,16 @@ import { encode } from 'uqr';
 import { useT, formatBytes } from '../../i18n';
 import { useProject } from '../../core/store/project';
 import { toast, useUi } from '../../core/store/ui';
-import { Button, Empty, Switch } from '../../ui/components';
+import { Button, Switch } from '../../ui/components';
 import { astacFilename, exportAstac } from '../../core/files/astac';
-import { encodePlanLink } from '../../core/files/link';
+import { planLink } from '../../core/files/link';
 import { saveFile, shareFile } from '../../core/files/save';
 import { exportAreaFile } from '../../core/areas/files';
 import { hasArea } from '../../core/areas/store';
 import type { AreaMeta } from '../../core/areas/types';
 import { flushNow } from '../../core/storage/projects';
 import { registerPanel } from '../panels/registry';
+import { RelaySection } from '../relay/RelaySection';
 
 /** Scalable QR code drawn as one SVG path (crisp at any size, works offline). */
 export function QrSvg({ text, label }: { text: string; label: string }) {
@@ -59,7 +60,8 @@ export function SharePanel() {
     // Deferred: re-encoding the QR on every keystroke would stall typing in other panels.
     const deferred = useDeferredValue(project);
     const streamer = useUi((state) => state.streamer);
-    const link = useMemo(() => (deferred && showQr ? encodePlanLink(deferred, appBaseUrl()) : null), [deferred, showQr]);
+    const qr = useMemo(() => (deferred && showQr ? planLink(deferred, appBaseUrl(), 'qr') : null), [deferred, showQr]);
+    const link = useMemo(() => (deferred && showQr ? planLink(deferred, appBaseUrl(), 'copy') : null), [deferred, showQr]);
     if (!project) {
         return null;
     }
@@ -79,6 +81,8 @@ export function SharePanel() {
                     toast(t('share.sent'), { tone: 'ok' });
                 } else if (how === 'downloaded') {
                     toast(t('share.downloaded'), { tone: 'ok' });
+                } else if (how === 'refused') {
+                    toast(t('relay.shareRefused'), { tone: 'warn' });
                 }
             } else {
                 saveFile(blob, filename);
@@ -93,10 +97,20 @@ export function SharePanel() {
             setBusy(false);
         }
     };
+    const copyLink = async (url: string) => {
+        try {
+            await navigator.clipboard.writeText(url);
+            toast(t('share.linkCopied'), { tone: 'ok' });
+        } catch (error) {
+            console.warn('clipboard refused', error);
+            toast(t('store.linkFailed'), { tone: 'danger' });
+        }
+    };
     const canShareFiles = typeof navigator.canShare === 'function';
 
     return (
         <div className="stack">
+            <RelaySection />
             <section className="section">
                 <div className="section__title">{t('share.file')}</div>
                 <p className="field__hint">{t('share.fileHint')}</p>
@@ -123,11 +137,16 @@ export function SharePanel() {
                     <Button onClick={() => setShowQr(true)} data-testid="share-qr"><QrCode size={18} /> {t('share.qr')}</Button>
                 ) : link ? (
                     <>
-                        <QrSvg text={link} label={t('share.qr')} />
-                        <p className="field__hint">{t('share.qrHint')} {t('share.qrPrivacy')}</p>
-                        <Button small variant="ghost" onClick={() => void navigator.clipboard?.writeText(link).then(() => toast(t('share.linkCopied'), { tone: 'ok' }))}><Copy size={16} /> {t('share.copyLink')}</Button>
+                        {qr ? (
+                            <>
+                                <QrSvg text={qr.url} label={t('share.qr')} />
+                                <p className="field__hint">{t('share.qrHint')}{qr.needsUpdate ? ` ${t('store.linkNeedsUpdate')}` : ''}</p>
+                            </>
+                        ) : <p className="notice" data-testid="qr-too-large">{t('store.qrTooLarge')}</p>}
+                        <p className="field__hint">{t('store.linkHint')} {t('share.qrPrivacy')}{link.needsUpdate ? ` ${t('store.linkNeedsUpdate')}` : ''}</p>
+                        <Button small variant={qr ? 'ghost' : 'primary'} data-testid="share-copy-link" onClick={() => void copyLink(link.url)}><Copy size={16} /> {t('share.copyLink')}</Button>
                     </>
-                ) : <Empty>{t('share.qrTooLarge')}</Empty>}
+                ) : <p className="notice" data-testid="link-too-large">{t('store.linkTooLarge')}</p>}
             </section>
             {area ? (
                 <section className="section">

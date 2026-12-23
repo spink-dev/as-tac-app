@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { NorthRef } from '../geo/north';
 
 export type Appearance = 'day' | 'dark' | 'red';
 export type Locale = 'de' | 'en';
@@ -7,6 +8,8 @@ export interface Prefs {
     appearance: Appearance;
     locale: Locale;
     bearingUnit: 'deg' | 'mil';
+    /** Which north displayed bearings count from. */
+    northRef: NorthRef;
     coordFormat: 'mgrs' | 'latlng';
     onlineBackground: boolean;
     redMapFilter: boolean;
@@ -15,6 +18,8 @@ export interface Prefs {
     onboarded: boolean;
     /** When image maps and logos from live partners are downloaded (mobile data). */
     mediaDownload: 'auto' | 'wifi' | 'manual';
+    /** Keep the screen on while recording a path or navigating in the field. */
+    keepAwake: boolean;
 }
 
 const KEY = 'as-tac.prefs';
@@ -85,6 +90,7 @@ export function normalizePrefs(stored: Stored, appearance: Appearance): { prefs:
         // German first, whatever the browser says; English only when chosen.
         locale: oneOf(stored.locale, ['de', 'en'] as const, 'de'),
         bearingUnit: oneOf(stored.bearingUnit, ['deg', 'mil'] as const, 'deg'),
+        northRef: oneOf(stored.northRef, ['true', 'grid', 'magnetic'] as const, 'true'),
         coordFormat: oneOf(stored.coordFormat, ['mgrs', 'latlng'] as const, 'mgrs'),
         onlineBackground: bool(stored.onlineBackground, true),
         redMapFilter: bool(stored.redMapFilter, true),
@@ -92,6 +98,7 @@ export function normalizePrefs(stored: Stored, appearance: Appearance): { prefs:
         displayName: typeof stored.displayName === 'string' ? stored.displayName.slice(0, 40) : '',
         onboarded: bool(stored.onboarded, false),
         mediaDownload: oneOf(stored.mediaDownload, ['auto', 'wifi', 'manual'] as const, 'auto'),
+        keepAwake: bool(stored.keepAwake, true),
     };
     const known = new Set<string>([...Object.keys(prefs), 'v']);
     const foreign = Object.fromEntries(Object.entries(stored).filter(([key]) => !known.has(key)));

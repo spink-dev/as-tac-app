@@ -10,6 +10,40 @@ export interface Release {
 
 export const RELEASES: readonly Release[] = [
     {
+        version: '1.0.0-alpha.6',
+        date: '2026-12-23',
+        items: [
+            [
+                'Live bearbeiten: Änderungen mehrerer Admins werden zusammengeführt, auch nach einer Zeit ohne Netz. Was sich widerspricht, bleibt gelistet, bis jemand entscheidet.',
+                'Live editing: changes by several admins are combined, also after time without a network. Whatever contradicts stays listed until someone decides.',
+            ],
+            [
+                'Ohne Netz weitergeben: Plan als bewegten QR-Code zeigen, andere filmen ihn und geben ihn weiter. Ältere Stände werden abgelehnt.',
+                'Pass on without a network: show the plan as a moving QR code, others film it and pass it on. Older states are refused.',
+            ],
+            [
+                'Öffentlicher Ansichtslink: ansehen ohne Konto, ändern können nur Admins.',
+                'Public view link: view without an account; only admins can change anything.',
+            ],
+            [
+                'Gelände: Relief, Höhenlinien, Profil und Sichtlinie, einmal geladen und danach offline.',
+                'Terrain: relief, contour lines, profile and line of sight, loaded once and then offline.',
+            ],
+            [
+                'Startseite mit Kartenvorschau, dazu Sicherung und Wiederherstellung aller Pläne.',
+                'Start screen with map previews, plus backup and restore of all plans.',
+            ],
+            [
+                'Planen in Phasen direkt auf der Karte; wichtige Objekte stehen klar vor Gebäuden.',
+                'Plan in phases right on the map; important objects stand out clearly from buildings.',
+            ],
+            [
+                'Eigene Pfade lassen sich in jedem Plan aufnehmen und bleiben auf deinem Gerät. Distanzen und Peilungen sind genauer, mit wählbarem Nordbezug.',
+                'You can record your own path in every plan; it stays on your device. Distances and bearings are more exact, with a choice of north.',
+            ],
+        ],
+    },
+    {
         version: '1.0.0-alpha.5',
         date: '2026-11-09',
         items: [

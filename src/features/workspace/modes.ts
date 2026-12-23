@@ -1,6 +1,9 @@
 import { useUi, type Mode } from '../../core/store/ui';
 import { useProject } from '../../core/store/project';
 import { flyTo } from '../../map/MapView';
+import { focusedPhaseIndex } from '../../core/store/phaseFocus';
+import { useLive } from '../../core/live/state';
+import { pausePlayback } from '../briefing/briefing';
 
 /**
  * Switching modes never loses work: drafts are dropped only when they cannot exist in the
@@ -19,16 +22,20 @@ export function setMode(mode: Mode) {
     }
     if (ui.mode === 'briefing') {
         patch.briefingInk = [];
+        pausePlayback();
     }
     if (mode === 'briefing') {
-        patch.phaseIndex = 0;
         patch.selection = [];
         patch.panel = null;
         patch.sheet = 'closed';
-        const project = useProject.getState().project;
-        const camera = project?.phases[0]?.camera;
-        if (camera) {
-            flyTo(camera);
+        // While following, phase and view are the leader's; this may run after they already arrived.
+        if (!useLive.getState().following) {
+            const project = useProject.getState().project;
+            patch.phaseIndex = Math.max(0, focusedPhaseIndex(project));
+            const camera = project?.phases[patch.phaseIndex]?.camera;
+            if (camera) {
+                flyTo(camera);
+            }
         }
     }
     if (mode === 'field') {

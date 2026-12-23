@@ -22,6 +22,11 @@ export interface ProjectIndexRow {
      * a newer record. Absent only on rows of 1.0.0-alpha.1 (format 1).
      */
     formatVersion?: number;
+    /**
+     * A new random value with every write, so a window can tell that another one saved the plan since
+     * (`revisionOf` in projects.ts). Not indexed; absent on rows written by versions before it existed.
+     */
+    rev?: string;
 }
 
 export interface AssetRow {

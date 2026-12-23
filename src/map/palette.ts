@@ -3,10 +3,17 @@ import type { Appearance } from '../core/store/prefs';
 export interface Palette {
     background: string;
     wood: string;
+    woodEdge: string;
     scrub: string;
     grass: string;
     farm: string;
     residential: string;
+    /** Ground relief (map/terrain.ts): hillshade colours and strength (0–1), contours. */
+    shadeShadow: string;
+    shadeHighlight: string;
+    shadeStrength: number;
+    contour: string;
+    contourLabel: string;
     industrial: string;
     water: string;
     waterLine: string;
@@ -29,17 +36,28 @@ export interface Palette {
     handleLine: string;
     gps: string;
     draft: string;
+    /** Poles and outlines of plan symbols: must stand out from the ground in this appearance. */
+    iconLine: string;
+    /** Buildings and other places without an own colour recede behind tactical symbols. */
+    placeMark: string;
+    placeLine: string;
 }
 
 export const PALETTES: Record<Appearance, Palette> = {
     // Daylight on a phone outdoors: strong road and path contrast, muted landcover.
     day: {
         background: '#e8ebe6',
-        wood: '#bfd1b8',
+        wood: '#b7ccae',
+        woodEdge: '#86a17c',
         scrub: '#cddbc0',
         grass: '#d9e4cc',
         farm: '#ece9d8',
         residential: '#e1e2e0',
+        shadeShadow: '#33402f',
+        shadeHighlight: '#ffffff',
+        shadeStrength: 0.5,
+        contour: '#96703f',
+        contourLabel: '#6f4f27',
         industrial: '#dcdae2',
         water: '#a7c9de',
         waterLine: '#5a8cae',
@@ -62,14 +80,23 @@ export const PALETTES: Record<Appearance, Palette> = {
         handleLine: '#ac3c0e',
         gps: '#1565c0',
         draft: '#ac3c0e',
+        iconLine: '#14181b',
+        placeMark: '#59636c',
+        placeLine: '#ffffff',
     },
     dark: {
         background: '#191e22',
-        wood: '#21302a',
+        wood: '#1c3428',
+        woodEdge: '#41614d',
         scrub: '#243028',
-        grass: '#262f27',
+        grass: '#333b2c',
         farm: '#292b25',
         residential: '#23262a',
+        shadeShadow: '#04070a',
+        shadeHighlight: '#a9bcc4',
+        shadeStrength: 0.45,
+        contour: '#a58a5e',
+        contourLabel: '#cdb68c',
         industrial: '#26242e',
         water: '#1c3343',
         waterLine: '#3e6a84',
@@ -92,15 +119,24 @@ export const PALETTES: Record<Appearance, Palette> = {
         handleLine: '#ef8c62',
         gps: '#64b5f6',
         draft: '#ef8c62',
+        iconLine: '#e3e8ec',
+        placeMark: '#7f8a94',
+        placeLine: '#12161a',
     },
     // Neutral luminance inputs; the red-light filter maps them to red without losing contrast.
     red: {
         background: '#0c0c0c',
-        wood: '#1b1b1b',
+        wood: '#222222',
+        woodEdge: '#3c3c3c',
         scrub: '#1a1a1a',
-        grass: '#171717',
+        grass: '#161616',
         farm: '#151515',
         residential: '#191919',
+        shadeShadow: '#000000',
+        shadeHighlight: '#7c7c7c',
+        shadeStrength: 0.45,
+        contour: '#6e6e6e',
+        contourLabel: '#9c9c9c',
         industrial: '#1b1b1b',
         water: '#101010',
         waterLine: '#4a4a4a',
@@ -123,5 +159,8 @@ export const PALETTES: Record<Appearance, Palette> = {
         handleLine: '#e0e0e0',
         gps: '#ffffff',
         draft: '#ffffff',
+        iconLine: '#e6e6e6',
+        placeMark: '#747474',
+        placeLine: '#0c0c0c',
     },
 };

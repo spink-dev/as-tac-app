@@ -1,35 +1,48 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, Download, ExternalLink, FileUp, HardDrive, Map as MapIcon, MoreHorizontal, Pencil, History, Plus, Radio, Trash2, Wifi, WifiOff } from 'lucide-react';
-import { areaErrorText } from '../areas/areaErrors';
-import { t, useT, relativeTime, formatBytes } from '../../i18n';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DatabaseBackup, Download, EyeOff, FileUp, Map as MapIcon, Plus, Radio, ScanLine, Search, Wifi, WifiOff } from 'lucide-react';
+import { t, useT } from '../../i18n';
 import { usePrefs } from '../../core/store/prefs';
-import { Button, ICON, IconButton, useSmoothScroll, useStaggerIn } from '../../ui/components';
+import { Button, ICON, Segmented, useSmoothScroll, useStaggerIn } from '../../ui/components';
 import { AppearanceToggle, BrandMark, LanguageToggle } from '../../ui/Brand';
 import { showDialog } from '../../core/store/dialogs';
 import { deleteProject, duplicateStored, listProjects, loadProject, plansWithBackup, restoreBackup, restoreDeleted, saveProject } from '../../core/storage/projects';
-import type { ProjectIndexRow } from '../../core/storage/db';
-import { requestPersistence, storageEstimate } from '../../core/storage/db';
+import { kvGet, type ProjectIndexRow } from '../../core/storage/db';
 import { openProject } from '../../core/store/route';
 import { toast } from '../../core/store/ui';
-import { bundledArea, installBundled, listAreas, removeArea, areaUsage } from '../../core/areas/store';
+import { bundledArea, listAreas } from '../../core/areas/store';
 import { defaultCountry, startChoice } from '../../core/areas/catalog';
-import { areaLabel, CountrySelect, useCountries } from '../areas/AreaCatalog';
+import { areaLabel, useCountries } from '../areas/AreaCatalog';
+import { installField } from '../areas/downloads';
 import type { AreaMeta } from '../../core/areas/types';
 import { checkForUpdate, usePwa } from '../../core/pwa';
 import { useOnline } from '../../core/net';
-import { FORMAT_VERSION } from '../../core/model/schema';
-import { AppInfo, UpdateBanner } from '../update/Update';
+import { astacFilename, exportAstac } from '../../core/files/astac';
+import { shareFile } from '../../core/files/save';
+import { showDamagedPlan } from '../share/SaveSafety';
+import { UpdateBanner } from '../update/Update';
+import { backupStatus } from '../../core/files/backup';
+import { storageBreakdown, type StorageBreakdown } from '../../core/storage/usage';
+import { backupAll, backupDue, protectStorage, remindLater, unsavedSince, usePersistence, type BackupState } from './backup';
+import { DeviceCard } from './DeviceCard';
+import { AreaShelf } from './AreaShelf';
 import { LegacyBanner } from './LegacyBanner';
-import { exportAreaFile } from '../../core/areas/files';
-import { saveFile } from '../../core/files/save';
+import { freeName, mapState, matches, readListPrefs, SEARCH_FROM, sortPlans, SORTS, writeListPrefs, type ListPrefs } from './model';
+import { PlanCard, PlanHero, type PlanActions } from './PlanItem';
+import { prunePreviews } from './preview/cache';
+import { MapPreview } from './preview/MapPreview';
+import { dropFromUndo, keepForUndo, useLibrarySession } from './session';
 
 /** Why a stored plan did not open, in words (never a raw error). */
-export function openFailed(error: unknown) {
+export function openFailed(error: unknown, plan?: { id: string; name: string }) {
     const code = error instanceof Error ? error.message : '';
     if (code === 'newer') {
         toast(t('library.errorNewer'), { tone: 'warn', action: { label: t('update.check'), run: () => void checkForUpdate(true) } });
     } else if (code === 'invalid') {
-        toast(t('library.errorInvalid'), { tone: 'danger' });
+        if (plan) {
+            showDamagedPlan({ id: plan.id, name: plan.name });
+        } else {
+            toast(t('library.errorInvalid'), { tone: 'danger' });
+        }
     } else {
         toast(t('error.generic'), { tone: 'danger' });
     }
@@ -40,32 +53,44 @@ export function Library() {
     const locale = usePrefs((state) => state.locale);
     const [projects, setProjects] = useState<ProjectIndexRow[] | null>(null);
     const [areas, setAreas] = useState<AreaMeta[]>([]);
-    const [storage, setStorage] = useState<{ usage: number; quota: number; persisted: boolean } | null>(null);
-    const [menu, setMenu] = useState<string | null>(null);
-    const [renaming, setRenaming] = useState<string | null>(null);
-    const [installing, setInstalling] = useState<Record<string, number>>({});
-    const countries = useCountries();
-    const [country, setCountry] = useState(() => defaultCountry());
-    // The empty library's first suggestion: the start field of the country the catalog shows (offline
-    // with none of its fields on the device, Mahlwinkel).
-    const online = useOnline();
-    const start = bundledArea(startChoice(country, locale, new Set(areas.map((area) => area.id)), online).areaId);
-    const scroller = useSmoothScroll<HTMLDivElement>();
-    const listRef = useStaggerIn<HTMLUListElement>([projects === null]);
-    const pwa = usePwa();
-    const statusText = pwa.offlineReady ? t('library.offlineReady') : online ? t('common.online') : t('common.offline');
-
+    const [lastId, setLastId] = useState<string | null>(null);
+    const [storage, setStorage] = useState<StorageBreakdown | null>(null);
+    const [backup, setBackup] = useState<(BackupState & { since: number }) | null>(null);
+    const [later, setLater] = useState(false);
+    const refused = usePersistence((state) => state.refused);
     const [storageProblem, setStorageProblem] = useState<'newer' | 'unavailable' | null>(null);
     const [backups, setBackups] = useState<Set<string>>(new Set());
+    const [list, setList] = useState(readListPrefs);
+    const [query, setQuery] = useState('');
+    // Phones show one of the two; wide screens both side by side.
+    const [tab, setTab] = useState<'plans' | 'areas'>('plans');
+    const countries = useCountries();
+    const [country, setCountry] = useState(() => defaultCountry());
+    const online = useOnline();
+    const pwa = usePwa();
+    const shielded = useLibrarySession((state) => state.shielded);
+    const scroller = useSmoothScroll<HTMLDivElement>();
+    const listRef = useStaggerIn<HTMLUListElement>([projects === null]);
+    const title = useRef<HTMLHeadingElement>(null);
+    // The first suggestion: the start field of the country the catalogue shows (offline with none of
+    // its fields on the device, Mahlwinkel).
+    const start = bundledArea(startChoice(country, locale, new Set(areas.map((area) => area.id)), online).areaId);
 
     const refresh = useCallback(async () => {
         try {
-            const [p, a, s] = await Promise.all([listProjects(), listAreas(), storageEstimate()]);
+            const [p, a, last] = await Promise.all([listProjects(), listAreas(), kvGet<string | null>('lastProject', null).catch(() => null)]);
             setProjects(p);
             setAreas(a);
-            setStorage(s);
+            setLastId(last);
             setBackups(await plansWithBackup().catch(() => new Set<string>()));
             setStorageProblem(null);
+            // Measuring may take a moment: nobody waits for it, and a failure is no storage problem.
+            void Promise.all([backupStatus(), storageBreakdown()]).then(([status, measured]) => {
+                setBackup({ ...status, since: unsavedSince(status) });
+                setStorage(measured);
+                return p.length + a.length > 0 ? protectStorage(measured.persisted) : undefined;
+            }).catch((error: unknown) => console.warn('storage could not be measured', error));
+            void prunePreviews(new Set(p.map((row) => row.id)), new Set(a.map((area) => area.id)));
         } catch (error) {
             console.error('local storage unavailable', error);
             // A database from a newer app this one cannot open, or no storage at all (private window, disk full).
@@ -76,96 +101,106 @@ export function Library() {
 
     useEffect(() => {
         void refresh();
-        const onFocus = () => void refresh();
-        window.addEventListener('focus', onFocus);
-        window.addEventListener('as-tac:library-changed', onFocus);
+        const onChange = () => void refresh();
+        window.addEventListener('focus', onChange);
+        window.addEventListener('as-tac:library-changed', onChange);
         return () => {
-            window.removeEventListener('focus', onFocus);
-            window.removeEventListener('as-tac:library-changed', onFocus);
+            window.removeEventListener('focus', onChange);
+            window.removeEventListener('as-tac:library-changed', onChange);
         };
     }, [refresh]);
 
-    async function remove(row: ProjectIndexRow) {
-        setMenu(null);
-        // The stored rows themselves, so undo also works for plans this version can't open.
-        const removed = await deleteProject(row.id);
-        await refresh();
-        toast(t('library.deleted'), {
-            action: {
-                label: t('common.undo'),
-                run: () => void restoreDeleted(removed).then(refresh),
-            },
-        });
-    }
+    const changeList = (patch: Partial<ListPrefs>) => {
+        const next = { ...list, ...patch };
+        setList(next);
+        writeListPrefs(next);
+    };
 
-    async function fromBackup(row: ProjectIndexRow) {
-        setMenu(null);
-        try {
-            const copy = await restoreBackup(row.id);
-            toast(t('library.restoredBackup', { name: copy.name }), { tone: 'ok' });
-        } catch (error) {
-            openFailed(error);
-        }
-        await refresh();
-    }
-
-    async function duplicate(row: ProjectIndexRow) {
-        setMenu(null);
-        try {
-            await duplicateStored(row.id, `${row.name} (2)`);
-        } catch (error) {
-            openFailed(error);
-        }
-        await refresh();
-    }
-
-    async function rename(row: ProjectIndexRow, name: string) {
-        setRenaming(null);
-        const trimmed = name.trim();
-        if (!trimmed || trimmed === row.name) {
-            return;
-        }
-        const project = await loadProject(row.id).catch((error: unknown) => {
-            openFailed(error);
-            return null;
-        });
-        if (!project) {
-            return;
-        }
-        project.name = trimmed;
-        project.updatedAt = new Date().toISOString();
-        await saveProject(project).catch(openFailed);
-        await refresh();
-    }
-
-    async function install(id: string) {
-        setInstalling((state) => ({ ...state, [id]: 0 }));
-        try {
-            await installBundled(id, (fraction) => setInstalling((state) => ({ ...state, [id]: fraction ?? state[id] ?? 0 })));
-            toast(t('area.saved', { name: bundledArea(id)?.name ?? id }), { tone: 'ok' });
-        } catch (error) {
-            toast(areaErrorText(error), { tone: 'danger' });
-        } finally {
-            setInstalling((state) => {
-                const next = { ...state };
-                delete next[id];
-                return next;
-            });
+    const actions: PlanActions = {
+        open: (row) => void openProject(row.id).catch((error: unknown) => openFailed(error, row)),
+        async remove(row) {
+            // The stored rows themselves, so undo also works for plans this version can't open.
+            const removed = await deleteProject(row.id);
+            keepForUndo(removed);
             await refresh();
-        }
-    }
+            title.current?.focus({ preventScroll: true });
+            // Deleting here ends nothing for the others; say where the owner finds it again.
+            const paths = removed.ownTracks?.length ?? 0;
+            const done = t(removed.link?.role === 'owner' ? 'library.deletedOnline' : 'library.deleted');
+            toast(paths > 0 ? `${done.replace(/\.$/, '')}. ${t('field.pathsGone', { n: paths })}` : done, {
+                action: {
+                    label: t('common.undo'),
+                    run: () => {
+                        dropFromUndo(removed);
+                        void restoreDeleted(removed).then(refresh);
+                    },
+                },
+            });
+        },
+        async fromBackup(row) {
+            try {
+                const copy = await restoreBackup(row.id);
+                toast(t('library.restoredBackup', { name: copy.name }), { tone: 'ok' });
+            } catch (error) {
+                openFailed(error);
+            }
+            await refresh();
+        },
+        async duplicate(row) {
+            await duplicateStored(row.id, freeName(row.name, new Set(plans.map((plan) => plan.name)))).catch(openFailed);
+            await refresh();
+        },
+        async share(row) {
+            try {
+                const project = await loadProject(row.id);
+                const { blob } = await exportAstac(project, { includeArea: true });
+                if (await shareFile(blob, astacFilename(project), project.name) === 'refused') {
+                    toast(t('library.savedInstead'));
+                }
+            } catch (error) {
+                openFailed(error);
+            }
+        },
+        async rename(row, name) {
+            const trimmed = name.trim();
+            if (!trimmed || trimmed === row.name) {
+                return;
+            }
+            // The change date stays: a new name is no work on the plan and must not reorder the list.
+            await loadProject(row.id).then((project) => saveProject({ ...project, name: trimmed })).catch(openFailed);
+            await refresh();
+        },
+        pin: (row) => changeList({ pins: list.pins.includes(row.id) ? list.pins.filter((id) => id !== row.id) : [...list.pins, row.id] }),
+        loadMap: (row) => {
+            if (row.areaId) {
+                void installField(row.areaId);
+            }
+        },
+    };
 
-    async function uninstall(area: AreaMeta) {
-        const used = await areaUsage(area.id);
-        if (used > 0) {
-            toast(t('area.inUse', { n: used }), { tone: 'warn' });
-            return;
-        }
-        await removeArea(area.id);
-        await refresh();
-    }
+    const pins = useMemo(() => new Set(list.pins), [list.pins]);
+    const plans = projects ?? [];
+    const fieldOf = (row: ProjectIndexRow) => (row.areaId ? areaLabel(row.areaId, areas) : t('new.noAreaShort'));
+    const searchable = plans.length >= SEARCH_FROM;
+    const searching = searchable && query.trim().length > 0;
+    const hero = searching ? null : plans.find((row) => row.id === lastId) ?? plans[0] ?? null;
+    const shown = sortPlans(plans.filter((row) => row !== hero && (!searching || matches(query, row.name, fieldOf(row), bundledArea(row.areaId)?.place))), list.sort, pins, fieldOf, locale);
+    const item = (row: ProjectIndexRow) => ({ row, areas, map: mapState(row.areaId, areas, pwa.offlineReady), pinned: pins.has(row.id), hasBackup: backups.has(row.id), shielded, actions });
 
-    const fields = countries.find((group) => group.country === country)?.areas ?? [];
+    const statusText = pwa.offlineReady ? t('library.appOffline') : online ? t('common.online') : t('common.offline');
+    const openActions = (
+        <>
+            <Button onClick={() => showDialog('import')}>
+                <FileUp {...ICON} /> {t('library.open')}
+            </Button>
+            <Button onClick={() => showDialog('qrReceive')} data-testid="library-receive">
+                <ScanLine {...ICON} /> {t('relay.receive')}
+            </Button>
+            <Button onClick={() => showDialog('join')}>
+                <Radio {...ICON} /> {t('library.join')}
+            </Button>
+        </>
+    );
 
     return (
         <div className="lib" ref={scroller}>
@@ -194,182 +229,96 @@ export function Library() {
 
                 <LegacyBanner onImported={() => void refresh()} />
 
-                <section className="lib__actions" aria-label={t('library.title')}>
-                    <Button variant="primary" onClick={() => showDialog('newPlan')} data-testid="new-plan">
-                        <Plus {...ICON} /> {t('library.new')}
-                    </Button>
-                    <Button onClick={() => showDialog('import')}>
-                        <FileUp {...ICON} /> {t('library.open')}
-                    </Button>
-                    <Button onClick={() => showDialog('join')}>
-                        <Radio {...ICON} /> {t('library.join')}
-                    </Button>
-                </section>
+                {shielded && plans.length > 0 ? (
+                    <div className="notice update-banner" data-testid="shielded">
+                        <EyeOff {...ICON} />
+                        <span className="spacer">{t('library.shielded')}</span>
+                        <Button small onClick={() => useLibrarySession.setState({ shielded: false })}>{t('library.unshield')}</Button>
+                    </div>
+                ) : null}
 
-                <div className="lib__grid">
+                <div className="lib__tabs">
+                    <Segmented block label={t('library.view')} value={tab} onChange={setTab} options={[{ value: 'plans', label: t('library.title') }, { value: 'areas', label: t('library.tabAreas') }]} />
+                </div>
+
+                <div className="lib__grid" data-tab={tab}>
                     <section className="lib__plans" aria-labelledby="plans-title">
-                        <h2 id="plans-title" className="lib__h">{t('library.title')}</h2>
+                        <h1 id="plans-title" className="sr-only" tabIndex={-1} ref={title}>{t('library.title')}</h1>
                         {projects === null ? (
-                            <div className="stack">
-                                <div className="skeleton" style={{ height: 64 }} />
-                                <div className="skeleton" style={{ height: 64 }} />
-                            </div>
-                        ) : projects.length === 0 ? (
+                            <div className="skeleton lib__loading" />
+                        ) : plans.length === 0 ? (
                             <div className="lib__empty">
-                                <h3>{t('library.empty.title')}</h3>
-                                <p>{t('library.empty.body', { n: countries.reduce((sum, group) => sum + group.areas.length, 0), countries: countries.length })}</p>
-                                <div className="row-gap">
-                                    {start ? (
-                                        <Button variant="primary" aria-label={t('library.startOn', { name: start.name })} onClick={() => showDialog('newPlan', { areaId: start.id })}>
-                                            <MapIcon {...ICON} /> {start.name.split(' · ')[0]}
+                                {start ? <MapPreview large areaId={start.id} installed={areas.find((area) => area.id === start.id)} className="lib__empty-map" /> : null}
+                                <div className="lib__empty-text">
+                                    <h2>{t('library.empty.title')}</h2>
+                                    <p>{t('library.empty.body', { n: countries.reduce((sum, group) => sum + group.areas.length, 0), countries: countries.length })}</p>
+                                    <div className="row-gap wrap">
+                                        {start ? (
+                                            <Button variant="primary" aria-label={t('library.startOn', { name: start.name })} onClick={() => showDialog('newPlan', { areaId: start.id })}>
+                                                <MapIcon {...ICON} /> {start.name.split(' · ')[0]}
+                                            </Button>
+                                        ) : null}
+                                        <Button onClick={() => showDialog('newPlan', { country })}>
+                                            <MapIcon {...ICON} /> {t('library.pickField')}
                                         </Button>
-                                    ) : null}
-                                    <Button onClick={() => showDialog('newPlan', { country })}>
-                                        <MapIcon {...ICON} /> {t('library.pickField')}
-                                    </Button>
-                                    <Button variant="ghost" onClick={() => showDialog('areaDownload')}>
-                                        <Download {...ICON} /> {t('new.downloadArea')}
-                                    </Button>
+                                        <Button variant="ghost" onClick={() => showDialog('areaDownload')}>
+                                            <Download {...ICON} /> {t('new.downloadArea')}
+                                        </Button>
+                                    </div>
                                 </div>
                             </div>
-                        ) : (
-                            <ul className="plan-list" ref={listRef}>
-                                {projects.map((row) => (
-                                    <li key={row.id} className="plan-row">
-                                        {renaming === row.id ? (
-                                            <form className="plan-row__rename" onSubmit={(event) => {
-                                                event.preventDefault();
-                                                void rename(row, new FormData(event.currentTarget).get('name') as string);
-                                            }}>
-                                                <input name="name" className="input" aria-label={t('common.rename')} defaultValue={row.name} autoFocus onBlur={(event) => void rename(row, event.target.value)} />
-                                                <IconButton label={t('common.save')} type="submit"><Check {...ICON} /></IconButton>
-                                            </form>
-                                        ) : (
-                                            <button type="button" className="plan-row__open" onClick={() => void openProject(row.id).catch(openFailed)} data-testid="open-plan">
-                                                <span className="plan-row__title">{row.name}</span>
-                                                <span className="plan-row__meta">
-                                                    {[
-                                                        row.areaId ? areaLabel(row.areaId, areas) : t('new.noArea'),
-                                                        t('library.elements', { n: row.elementCount }),
-                                                        t('library.updated', { when: relativeTime(row.updatedAt, locale) }),
-                                                    ].join(' · ')}
-                                                </span>
-                                            </button>
-                                        )}
-                                        {row.live ? <span className="badge badge--accent">{t('library.live')}</span> : null}
-                                        {(row.formatVersion ?? 1) > FORMAT_VERSION ? <span className="badge badge--warn" title={t('library.errorNewer')}>{t('library.newer')}</span> : null}
-                                        <div className="plan-row__menu">
-                                            <IconButton label={t('common.more')} tipPos="left" aria-expanded={menu === row.id} onClick={() => setMenu(menu === row.id ? null : row.id)}>
-                                                <MoreHorizontal {...ICON} />
-                                            </IconButton>
-                                            {menu === row.id ? (
-                                                <div className="menu" role="menu" onMouseLeave={() => setMenu(null)}>
-                                                    <button role="menuitem" className="menu__item" onClick={() => {
-                                                        setMenu(null);
-                                                        setRenaming(row.id);
-                                                    }}><Pencil size={16} /> {t('common.rename')}</button>
-                                                    <button role="menuitem" className="menu__item" onClick={() => void duplicate(row)}><Copy size={16} /> {t('common.duplicate')}</button>
-                                                    {backups.has(row.id) ? (
-                                                        <button role="menuitem" className="menu__item" onClick={() => void fromBackup(row)}><History size={16} /> {t('library.restoreBackup')}</button>
-                                                    ) : null}
-                                                    <button role="menuitem" className="menu__item menu__item--danger" onClick={() => void remove(row)}><Trash2 size={16} /> {t('common.delete')}</button>
-                                                </div>
-                                            ) : null}
-                                        </div>
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
+                        ) : hero ? <PlanHero key={hero.id} {...item(hero)} /> : null}
+
+                        <div className="lib__actions">
+                            <Button onClick={() => showDialog('newPlan')} data-testid="new-plan">
+                                <Plus {...ICON} /> {t('library.new')}
+                            </Button>
+                            {openActions}
+                        </div>
+
+                        {refused && plans.length > 0 && storage && !storage.persisted ? (
+                            <p className="notice notice--warn lib__phone" data-testid="persist-refused-phone">{t('device.notPersistent')}</p>
+                        ) : null}
+
+                        {backup && !later && backupDue(backup, backup.since) ? (
+                            <div className="notice update-banner backup-reminder" data-testid="backup-reminder">
+                                <DatabaseBackup {...ICON} />
+                                <span className="spacer">{t('backup.reminder', { n: backup.changed })}</span>
+                                <Button small onClick={() => void backupAll(areas).then(refresh)}>{t('backup.all')}</Button>
+                                <Button small variant="ghost" onClick={() => {
+                                    remindLater();
+                                    setLater(true);
+                                }}>{t('backup.later')}</Button>
+                            </div>
+                        ) : null}
+
+                        {searchable ? (
+                            <div className="lib__tools">
+                                <div className="lib-search">
+                                    <label htmlFor="plan-search" className="sr-only">{t('library.search')}</label>
+                                    <Search size={18} aria-hidden="true" />
+                                    <input id="plan-search" type="search" className="input" value={query} placeholder={t('library.search')} onChange={(event) => setQuery(event.target.value)} data-testid="plan-search" />
+                                </div>
+                                <Segmented label={t('library.sort')} value={list.sort} onChange={(sort) => changeList({ sort })} options={SORTS.map((sort) => ({ value: sort, label: t(`library.sort.${sort}`) }))} />
+                                <p className="sr-only" role="status">{searching ? t('library.hits', { n: shown.length }) : ''}</p>
+                            </div>
+                        ) : null}
+                        {shown.length > 0 ? (
+                            <>
+                                {searching ? null : <h2 className="lib__h">{t('library.others')}</h2>}
+                                <ul className="plan-grid" ref={listRef}>
+                                    {shown.map((row) => <PlanCard key={row.id} {...item(row)} />)}
+                                </ul>
+                            </>
+                        ) : searching ? <p className="muted">{t('library.noHit', { query: query.trim() })}</p> : null}
                     </section>
 
                     <aside className="lib__side">
-                        <section aria-labelledby="areas-title" className="lib__card">
-                            <div className="row-gap">
-                                <h2 id="areas-title" className="lib__h">{t('library.areas')}</h2>
-                                <div className="spacer" />
-                                <Button small variant="ghost" onClick={() => showDialog('areaDownload')}>
-                                    <Download size={16} /> {t('area.download')}
-                                </Button>
-                            </div>
-                            <h3 className="lib__sub">{t('area.installedTitle')}</h3>
-                            {areas.length === 0 ? (
-                                <p className="field__hint">{t('area.noneInstalled')}</p>
-                            ) : (
-                                <ul className="area-list" data-testid="area-installed">
-                                    {areas.map((area) => {
-                                        const field = bundledArea(area.id);
-                                        return (
-                                            <li key={area.id} className="area-row">
-                                                <div className="list-row__main">
-                                                    <span className="list-row__title">{area.name}</span>
-                                                    <span className="list-row__meta">{[field?.place, formatBytes(area.byteSize)].filter(Boolean).join(' · ')}</span>
-                                                </div>
-                                                <IconButton label={t('area.exportFile')} tipPos="left" onClick={() => void exportAreaFile(area.id).then(({ blob, filename }) => saveFile(blob, filename)).catch(() => toast(t('error.generic'), { tone: 'danger' }))}>
-                                                    <Download {...ICON} />
-                                                </IconButton>
-                                                <IconButton label={t('area.remove')} tipPos="left" onClick={() => void uninstall(area)}>
-                                                    <Trash2 {...ICON} />
-                                                </IconButton>
-                                            </li>
-                                        );
-                                    })}
-                                </ul>
-                            )}
-                            <h3 className="lib__sub">{t('area.catalog')}</h3>
-                            <CountrySelect value={country} onChange={setCountry} />
-                            <ul className="area-list" data-testid="area-catalog">
-                                {fields.map((field) => {
-                                    const here = areas.some((area) => area.id === field.id);
-                                    return (
-                                        <li key={field.id} className="area-row">
-                                            <div className="list-row__main">
-                                                <span className="list-row__title">{field.name}</span>
-                                                <span className="list-row__meta">{field.place} · {formatBytes(field.bytes)}</span>
-                                                {installing[field.id] !== undefined ? (
-                                                    <div className="progress"><div className="progress__bar" style={{ transform: `scaleX(${Math.max(0.04, installing[field.id])})` }} /></div>
-                                                ) : null}
-                                            </div>
-                                            {field.website ? (
-                                                <a className="icon-btn" href={field.website} target="_blank" rel="noopener noreferrer" aria-label={t('area.website', { name: field.name })} data-tip={t('area.website', { name: field.name })} data-tip-pos="left">
-                                                    <ExternalLink {...ICON} />
-                                                </a>
-                                            ) : null}
-                                            {here ? (
-                                                <span className="badge badge--ok">{t('area.installed')}</span>
-                                            ) : (
-                                                <Button small onClick={() => void install(field.id)} disabled={installing[field.id] !== undefined} aria-label={t('area.installNamed', { name: field.name })} data-testid="area-install">
-                                                    <HardDrive size={16} /> {t('area.installShort')}
-                                                </Button>
-                                            )}
-                                        </li>
-                                    );
-                                })}
-                            </ul>
-                            <p className="field__hint">{t('area.attribution')}</p>
-                        </section>
-
-                        <section className="lib__card lib__device">
-                            <h2 className="lib__h">{t('settings.device')}</h2>
-                            {storage ? (
-                                <div className="row-gap">
-                                    <span className="muted num">{t('library.storage', { used: formatBytes(storage.usage), quota: formatBytes(storage.quota) })}</span>
-                                    <div className="spacer" />
-                                    {storage.persisted ? (
-                                        <span className="badge badge--ok">{t('library.persisted')}</span>
-                                    ) : (
-                                        <Button small onClick={() => void requestPersistence().then(refresh)}>{t('library.persist')}</Button>
-                                    )}
-                                </div>
-                            ) : null}
-                            <AppInfo />
-                            <div className="row-gap">
-                                <Button small variant="ghost" onClick={() => showDialog('credits')}>{t('library.credits')}</Button>
-                            </div>
-                        </section>
+                        <AreaShelf areas={areas} country={country} onCountry={setCountry} refresh={refresh} />
+                        <DeviceCard storage={storage} backup={backup} areas={areas} refresh={refresh} />
                     </aside>
                 </div>
             </div>
         </div>
     );
 }
-

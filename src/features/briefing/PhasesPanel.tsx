@@ -5,14 +5,13 @@ import { useProject, mutate } from '../../core/store/project';
 import { useUi, toast } from '../../core/store/ui';
 import { Button, Empty, Field, IconButton, NameInput } from '../../ui/components';
 import { canEdit, toastUndoable } from '../../core/actions';
-import { uid } from '../../core/model/factory';
 import { LIMITS, MAX, type Phase, type Project } from '../../core/model/schema';
 import { currentCamera, flyTo, mapRef } from '../../map/MapView';
 import { visibleInPhase } from '../../map/planFeatures';
 import { NO_BRIEFING_PHASE } from '../../core/legacy/astac';
 import { registerPanel } from '../panels/registry';
 import { setMode } from '../workspace/modes';
-import { goToPhase } from './briefing';
+import { addPhase, goToPhase } from './briefing';
 
 function objectCount(project: Project, phaseId: string): number {
     return project.elements.filter((element) => {
@@ -144,17 +143,10 @@ export function PhasesPanel() {
     }
     const editable = canEdit();
     const full = project.phases.length >= LIMITS.phases;
-    const add = () => {
-        const map = mapRef.current;
-        const phase: Phase = { id: uid('ph'), name: t('phases.newName', { n: project.phases.length + 1 }), camera: map ? currentCamera(map) : undefined };
-        mutate(t('phases.add'), (draft) => {
-            draft.phases.push(phase);
-        });
-    };
     return (
         <div className="stack">
             <div className="row-gap">
-                {editable ? <Button small variant="ghost" onClick={add} disabled={full} title={full ? t('phases.limit', { n: LIMITS.phases }) : undefined}><Plus size={16} /> {t('phases.add')}</Button> : null}
+                {editable ? <Button small variant="ghost" onClick={() => addPhase()} disabled={full} title={full ? t('phases.limit', { n: LIMITS.phases }) : undefined}><Plus size={16} /> {t('phases.add')}</Button> : null}
                 <span className="spacer" />
                 <Button small variant="primary" onClick={() => setMode('briefing')} data-testid="start-briefing"><Presentation size={16} /> {t('phases.start')}</Button>
             </div>

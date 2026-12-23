@@ -1,1 +1,345 @@
 /* Loaded after app.css. Colours only through the tokens in tokens.css. */
+
+/* The panel never takes more than about half the map; the actions stay in reach below the content. */
+.fieldpanel {
+    max-height: 56vh;
+    max-height: 56dvh;
+}
+
+.fieldpanel__scroll {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.fieldpanel__actions {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+}
+
+.fieldpanel__actions .btn {
+    flex: 1 1 auto;
+    min-height: 48px;
+}
+
+.fieldpanel__locate {
+    flex: none;
+    min-height: 48px;
+}
+
+.fieldpanel__pos {
+    flex: none;
+}
+
+.fieldpanel__pos.is-stale .fieldpanel__coord {
+    color: var(--ink-3);
+}
+
+.fieldpanel__target {
+    flex-wrap: wrap;
+}
+
+.fieldpanel__notes {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--ink-3);
+    font-size: var(--fs-xs);
+    line-height: 1.4;
+}
+
+.fieldpanel__notes p {
+    margin: 0;
+}
+
+.fieldpanel__notes .is-warn {
+    color: var(--warn);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+}
+
+/* Very large text: the own coordinate comes first, so it is in view without scrolling. */
+.fieldpanel {
+    container: fieldpanel / inline-size;
+}
+
+@container fieldpanel (max-width: 14rem) {
+    .fieldpanel__scroll > :not(.fieldpanel__pos, .fieldpanel__locate, .fieldtools) {
+        order: 1;
+    }
+
+    .fieldpanel__scroll > .fieldtools {
+        order: 2;
+    }
+
+    .fieldpanel__scroll > .fieldtimers,
+    .fieldpanel__scroll > .fieldpanel__notes {
+        order: 2;
+    }
+}
+
+/* Navigation card */
+.navcard {
+    flex: none;
+}
+
+.navcard__arrow {
+    flex: none;
+}
+
+.navcard__value {
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+}
+
+.navcard__value--wait {
+    font-size: var(--fs-lg);
+}
+
+.navcard__details {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--sp-3);
+    color: var(--ink-2);
+    font-size: var(--fs-sm);
+    line-height: 1.35;
+}
+
+/* An old position: the numbers stay readable but step back, and the age says why. */
+.navcard.is-stale {
+    background: var(--surface-2);
+    box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.navcard.is-stale .navcard__arrow,
+.navcard.is-stale .navcard__value,
+.navcard.is-stale .navcard__details {
+    color: var(--ink-3);
+}
+
+.navcard.is-arrived {
+    background: var(--ok-weak);
+    box-shadow: inset 0 0 0 1.5px var(--ok);
+}
+
+.navcard.is-arrived .navcard__arrow {
+    color: var(--ok);
+}
+
+/* Running timers while the tools are closed */
+.fieldtimers {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: var(--sp-1) var(--sp-4);
+    color: var(--ink-2);
+    font-size: var(--fs-md);
+}
+
+.fieldtimers strong {
+    color: var(--ink);
+    font-size: var(--fs-lg);
+}
+
+.fieldtimers .is-over strong,
+.fieldtools__clock.is-over {
+    color: var(--warn);
+}
+
+/* Tools */
+.fieldpanel.is-tools .fieldtimers {
+    display: none;
+}
+
+.fieldtools {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: var(--sp-4);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+}
+
+.fieldtools__group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+}
+
+.fieldtools__title {
+    margin: 0;
+    font-size: var(--fs-md);
+    font-weight: 650;
+}
+
+.fieldtools__hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--fs-xs);
+    line-height: 1.4;
+}
+
+.fieldtools__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+    gap: var(--sp-2);
+}
+
+.fieldtools__grid--3 {
+    grid-template-columns: repeat(auto-fit, minmax(min(6.5rem, 100%), 1fr));
+}
+
+/* Gloves: larger than the usual touch size, whatever the pointer. */
+.fieldtools__grid .btn {
+    min-height: 56px;
+    padding: 0 var(--sp-2);
+    font-size: var(--fs-base);
+    white-space: normal;
+}
+
+.fieldtools__grid--3 .btn {
+    font-size: var(--fs-md);
+}
+
+.fieldtools__timer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+}
+
+.fieldtools__timer .btn {
+    min-width: 6.5rem;
+    min-height: 48px;
+}
+
+.fieldtools__timer .icon-btn {
+    width: 48px;
+    height: 48px;
+}
+
+.fieldtools__name {
+    flex: 1 1 4.5rem;
+    font-weight: 600;
+}
+
+.fieldtools__stepper {
+    display: inline-flex;
+    align-items: center;
+}
+
+.fieldtools__stepper .num {
+    min-width: 4.2em;
+    text-align: center;
+    font-weight: 650;
+}
+
+.fieldtools__clock {
+    font-size: var(--fs-2xl);
+    font-weight: 700;
+    line-height: 1.2;
+}
+
+.fieldtools__spots {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.fieldtools__spot {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    border-top: 1px solid var(--line);
+}
+
+.fieldtools__spot > svg {
+    flex: none;
+    color: var(--ink-2);
+}
+
+.fieldtools__spotname {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+}
+
+/* Landscape phone: card and position side by side, so the map keeps its height. */
+@media (max-height: 480px) and (min-width: 640px) {
+    .fieldpanel {
+        width: min(640px, calc(100vw - 204px));
+        max-height: 62vh;
+        max-height: 62dvh;
+    }
+
+    .fieldpanel__scroll {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-items: start;
+        gap: var(--sp-2) var(--sp-4);
+    }
+
+    .fieldpanel__scroll > * {
+        grid-column: 2;
+    }
+
+    .fieldpanel__scroll > .navcard {
+        grid-column: 1;
+        grid-row: 1 / span 5;
+    }
+
+    .navcard {
+        gap: var(--sp-2);
+    }
+
+    .navcard__value {
+        font-size: var(--fs-lg);
+    }
+
+    /* Too low for both: the tools take the panel until they are closed. */
+    .fieldpanel.is-tools .fieldpanel__scroll > :not(.fieldtools) {
+        display: none;
+    }
+
+    .fieldpanel.is-tools .fieldtools {
+        padding-top: 0;
+        border-top: 0;
+    }
+
+    .fieldpanel__scroll > .fieldpanel__pos:first-child,
+    .fieldpanel__scroll > .fieldpanel__locate:first-child,
+    .fieldpanel__scroll > .fieldtools {
+        grid-column: 1 / -1;
+    }
+
+    /* The panel would cover the map-centre coordinate; the scale stays. */
+    .ws[data-mode='field'] .readout__coord {
+        display: none;
+    }
+}
+
+/* In the field the buttons at the bottom must stay free: messages appear below the top bar. */
+body:has(.fieldpanel) .toasts {
+    top: calc(var(--safe-top) + 72px);
+    bottom: auto;
+}
+
+@media (max-width: 760px) {
+    body:has(.fieldpanel) .toasts {
+        top: calc(var(--safe-top) + 132px);
+    }
+}
+
+/* The readout sits below the top bar on a phone, so the panel can use the bottom edge. */
+@media (max-width: 760px) {
+    .ws[data-mode='field'] .ws-bottom {
+        bottom: calc(var(--safe-bottom) + var(--sp-2) + 22px);
+    }
+}

@@ -53,7 +53,10 @@ describe('UTM / MGRS', () => {
         const lines = utmGrid([8.5, 47.35, 8.56, 47.4], 1000);
         expect(lines.length).toBeGreaterThan(8);
         expect(lines.length).toBeLessThan(30);
-        expect(utmGrid([0, 40, 20, 60], 100)).toEqual([]);
+        // Far too many lines at 100 m: a coarser grid instead of none.
+        const wide = utmGrid([0, 40, 20, 60], 100);
+        expect(wide.length).toBeGreaterThan(20);
+        expect(wide.length).toBeLessThan(200);
     });
 });
 

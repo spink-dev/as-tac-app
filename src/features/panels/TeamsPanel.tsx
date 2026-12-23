@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { ChevronDown, Download, ImagePlus, MapPin, Plus, Trash2, Upload } from 'lucide-react';
-import { useT } from '../../i18n';
+import { ChevronDown, Download, Flag, ImagePlus, MapPin, Plus, Trash2, Upload } from 'lucide-react';
+import { useT, type StringKey } from '../../i18n';
 import { useProject, mutate } from '../../core/store/project';
 import { useUi, toast } from '../../core/store/ui';
 import { Button, Empty, Field, IconButton, NameInput, Segmented, Swatches, Switch } from '../../ui/components';
@@ -163,7 +163,7 @@ function TeamEditor({ team }: { team: Team }) {
                 <Swatches value={team.color} colors={TEAM_COLORS} onChange={(color) => patch({ color }, 'color')} />
             </Field>
             <Field label={t('teams.symbol')}>
-                <Segmented value={team.displayMode ?? 'icon'} onChange={(displayMode) => patch({ displayMode }, 'display')} options={[{ value: 'icon', label: t('teams.symbol') }, { value: 'logo', label: t('teams.logo') }]} />
+                <Segmented block value={team.displayMode ?? 'icon'} onChange={(displayMode) => patch({ displayMode }, 'display')} options={[{ value: 'icon', label: t('teams.symbol') }, { value: 'logo', label: t('teams.logo') }]} />
                 {team.displayMode === 'logo' ? (
                     <Button small onClick={async () => {
                         const file = await pickFile('image/png,image/jpeg,image/webp');
@@ -185,7 +185,7 @@ function TeamEditor({ team }: { team: Team }) {
                 ) : (
                     <div className="chip-row">
                         {UNIT_SYMBOLS.map((symbol) => (
-                            <button key={symbol} type="button" className="chip" aria-pressed={team.symbol === symbol} onClick={() => patch({ symbol }, 'symbol')}>{symbol}</button>
+                            <button key={symbol} type="button" className="chip" aria-pressed={team.symbol === symbol} onClick={() => patch({ symbol }, 'symbol')}>{t(`symbol.${symbol}` as StringKey)}</button>
                         ))}
                         <input className="input input--short" placeholder="AB" maxLength={2} aria-label={t('teams.initials')} value={team.symbol?.startsWith('text:') ? team.symbol.slice(5) : ''} onChange={(event) => patch({ symbol: event.target.value ? `text:${event.target.value}` : 'infantry' }, 'symbol')} />
                     </div>
@@ -278,10 +278,10 @@ export function TeamsPanel() {
                     <IconButton small label={t('teams.importPreset')} disabled={full} onClick={() => void importPreset(t)}><Upload size={16} /></IconButton>
                 ) : null}
             </div>
-            {project.teams.length === 0 ? <Empty>{t('teams.empty')}</Empty> : null}
+            {project.teams.length === 0 ? <Empty icon={<Flag size={20} strokeWidth={1.75} />} title={t('teams.emptyTitle')}>{t('teams.empty')}</Empty> : null}
             <ul className="team-list">
                 {project.teams.map((team) => (
-                    <li key={team.id} className="team-row">
+                    <li key={team.id} className={`team-row ${open === team.id ? 'is-open' : ''}`}>
                         <button type="button" className="list-row" aria-expanded={open === team.id} onClick={() => {
                             setOpen(open === team.id ? null : team.id);
                             useUi.getState().set({ activeTeamId: team.id });

@@ -34,6 +34,11 @@ export const SHORTCUTS: ShortcutDef[] = [
     { id: 'edit.delete', keys: 'delete', label: 'common.delete', group: 'edit' },
     { id: 'edit.deleteAlt', keys: 'backspace', label: 'common.delete', group: 'edit' },
     { id: 'edit.duplicate', keys: 'mod+d', label: 'common.duplicate', group: 'edit' },
+    { id: 'edit.copy', keys: 'mod+c', label: 'common.copy', group: 'edit' },
+    { id: 'edit.cut', keys: 'mod+x', label: 'ws.cut', group: 'edit' },
+    { id: 'edit.paste', keys: 'mod+v', label: 'ws.paste', group: 'edit' },
+    { id: 'edit.selectAll', keys: 'mod+a', label: 'ws.selectAll', group: 'edit' },
+    { id: 'edit.snap', keys: 's', label: 'ws.snap', group: 'edit' },
     { id: 'edit.finish', keys: 'enter', label: 'draft.finish', group: 'edit' },
     { id: 'edit.cancel', keys: 'escape', label: 'draft.cancel', group: 'edit' },
     { id: 'edit.lock', keys: 'l', label: 'common.lock', group: 'edit' },
@@ -44,6 +49,9 @@ export const SHORTCUTS: ShortcutDef[] = [
     { id: 'view.streamer', keys: 'shift+s', label: 'streamer.title', group: 'view' },
     { id: 'view.layers', keys: 'shift+l', label: 'panel.layers', group: 'view' },
     { id: 'view.help', keys: 'shift+?', label: 'shortcuts.title', group: 'view' },
+    { id: 'view.zoomIn', keys: 'plus', label: 'ws.zoomIn', group: 'view' },
+    { id: 'view.zoomInAlt', keys: '=', label: 'ws.zoomIn', group: 'view' },
+    { id: 'view.zoomOut', keys: 'minus', label: 'ws.zoomOut', group: 'view' },
     { id: 'view.locate', keys: 'shift+g', label: 'field.locate', group: 'view' },
     { id: 'briefing.next', keys: 'arrowright', label: 'common.next', group: 'briefing' },
     { id: 'briefing.prev', keys: 'arrowleft', label: 'common.back', group: 'briefing' },
@@ -67,8 +75,13 @@ export function eventCombo(event: KeyboardEvent): string {
     let key = event.key.toLowerCase();
     if (key === ' ') {
         key = 'space';
+    } else if (key === '+') {
+        // The combo itself is joined with "+".
+        key = 'plus';
+    } else if (key === '-') {
+        key = 'minus';
     }
-    if (event.shiftKey && (key.length > 1 || /[a-z]/.test(key) || key === '?')) {
+    if (event.shiftKey && key !== 'plus' && key !== 'minus' && (key.length > 1 || /[a-z]/.test(key) || key === '?')) {
         parts.push('shift');
     }
     parts.push(key);
@@ -98,6 +111,10 @@ export function formatCombo(combo: string): string {
                 return '→';
             case 'arrowleft':
                 return '←';
+            case 'plus':
+                return '+';
+            case 'minus':
+                return '−';
             case 'space':
                 return de ? 'Leertaste' : 'Space';
             default:

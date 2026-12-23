@@ -1,12 +1,14 @@
-import { useState } from 'react';
-import { ChevronLeft, ChevronRight, Eraser, PenLine, Radio, Trash2, X } from 'lucide-react';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { ChevronLeft, ChevronRight, Eraser, Pause, PenLine, Play, Radio, Trash2, X } from 'lucide-react';
 import { useT } from '../../i18n';
 import { DRAW_COLORS, useUi } from '../../core/store/ui';
 import { useProject, mutate } from '../../core/store/project';
 import { armTool } from '../../core/actions';
 import { Button, ICON, IconButton, Swatches } from '../../ui/components';
 import { visibleInPhase } from '../../map/planFeatures';
-import { goToPhase, stepPhase } from './briefing';
+import { dwellMs, goToPhase, pausePlayback, playNext, stepPhase, togglePlayback, usePlayback } from './briefing';
+import { phaseChanges } from './assign';
+import { phaseTime } from './PhaseStrip';
 import { setMode } from '../workspace/modes';
 import { useLive } from '../../core/live/state';
 import { isLeading, myClientId, setFollowing, setLeading } from '../../core/live/session';
@@ -20,6 +22,7 @@ export function BriefingBar() {
     const mode = useUi((state) => state.mode);
     const index = useUi((state) => state.phaseIndex);
     const tool = useUi((state) => state.tool);
+    const streamer = useUi((state) => state.streamer);
     const drawColor = useUi((state) => state.drawColor);
     const sessionInk = useUi((state) => state.briefingInk.length);
     const phases = useProject((state) => state.project?.phases ?? []);
@@ -32,11 +35,28 @@ export function BriefingBar() {
     const leaderId = useLive((state) => state.leaderId);
     const following = useLive((state) => state.following);
     const leaderName = useLive((state) => state.leaderName);
+    const elements = useProject((state) => state.project?.elements);
+    const playing = usePlayback((state) => state.playing);
+    const dwell = phases[index] ? dwellMs(phases[index]) : 0;
+    useEffect(() => {
+        if (!playing || mode !== 'briefing') {
+            return;
+        }
+        if (tool === 'draw' || following) {
+            // Marks belong to the phase they are drawn on, and a leader sets the pace.
+            pausePlayback();
+            return;
+        }
+        const timer = window.setTimeout(playNext, dwell);
+        return () => window.clearTimeout(timer);
+    }, [playing, mode, index, tool, following, dwell]);
     if (mode !== 'briefing') {
         return null;
     }
     const count = phases.length;
     const current = count > 0 ? phases[Math.min(index, count - 1)] : null;
+    const change = current && index > 0 && elements && streamer === 'off' ? phaseChanges({ elements }, phases[index - 1].id, current.id) : null;
+    const changeText = change ? [change.added ? t('phases.added', { n: change.added }) : '', change.removed ? t('phases.removed', { n: change.removed }) : ''].filter(Boolean).join(', ') : '';
     // Same rule as the eraser: only kept ink this device may change (not read-only, layer usable).
     const layers = useProject.getState().project?.layers ?? [];
     const usable = (layerId: string | undefined) => {
@@ -63,17 +83,18 @@ export function BriefingBar() {
                 <div className="briefingbar__title" aria-live="polite">
                     {current ? (
                         <>
-                            <span className="briefingbar__index num">{t('briefing.phase', { i: index + 1, n: count })}{current.start ? ` · ${current.start}${current.end ? `–${current.end}` : ''}` : ''}</span>
+                            <span className="briefingbar__index num">{t('briefing.phase', { i: index + 1, n: count })}{phaseTime(current) ? ` · ${phaseTime(current)}` : ''}{changeText ? <> · <span className="briefingbar__change">{changeText}</span></> : null}</span>
                             <strong className="briefingbar__name">{current.name}</strong>
                         </>
                     ) : <strong className="briefingbar__name">{t('briefing.noPhases')}</strong>}
                 </div>
                 <IconButton label={t('common.next')} onClick={() => stepPhase(1)} disabled={!current || index >= count - 1}><ChevronRight {...ICON} /></IconButton>
+                {count > 1 && !following ? <IconButton label={playing ? t('briefing.pause') : t('briefing.play')} onClick={togglePlayback} data-testid="play-phases">{playing ? <Pause {...ICON} /> : <Play {...ICON} />}</IconButton> : null}
             </div>
             {count > 1 ? (
                 <div className="briefingbar__steps" role="group" aria-label={t('panel.phases')}>
                     {phases.map((phase, i) => (
-                        <button key={phase.id} type="button" className="briefingbar__step" aria-current={i === index ? 'step' : undefined} aria-label={phase.name} title={phase.name} onClick={() => goToPhase(i)} />
+                        <button key={phase.id} type="button" className={`briefingbar__step ${playing && i === index ? 'is-playing' : ''}`} style={{ '--dwell': `${dwell}ms` } as CSSProperties} aria-current={i === index ? 'step' : undefined} aria-label={phase.name} title={phase.name} onClick={() => goToPhase(i)} />
                     ))}
                 </div>
             ) : null}

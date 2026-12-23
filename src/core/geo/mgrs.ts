@@ -125,42 +125,152 @@ export interface GridLine {
     major: boolean;
 }
 
+/** Part of the view that belongs to one UTM zone. `turn` is 360 on the next copy of the world. */
+interface GridCell {
+    zone: number;
+    turn: number;
+    west: number;
+    south: number;
+    east: number;
+    north: number;
+}
+
+/** Latitudes where zones change their width (Norway and Svalbard). */
+const ZONE_BREAKS = [56, 64, 72];
+
+function gridCells(west: number, south: number, east: number, north: number): GridCell[] {
+    const cells: GridCell[] = [];
+    const lats = [south, ...ZONE_BREAKS.filter((lat) => lat > south && lat < north), north];
+    for (let i = 0; i + 1 < lats.length; i++) {
+        let last: GridCell | null = null;
+        // Every zone limit, exceptions included, is a multiple of three degrees.
+        for (let from = west; from < east;) {
+            const to = Math.min(east, (Math.floor(from / 3 + 1e-9) + 1) * 3);
+            const middle = (from + to) / 2;
+            const turn = Math.floor((middle + 180) / 360) * 360;
+            const zone = utmZone([middle - turn, (lats[i] + lats[i + 1]) / 2]);
+            if (last && last.zone === zone && last.turn === turn) {
+                last.east = to;
+            } else {
+                last = { zone, turn, west: from, south: lats[i], east: to, north: lats[i + 1] };
+                cells.push(last);
+            }
+            from = to;
+        }
+    }
+    return cells;
+}
+
+/** The pieces of a polyline inside a cell, cut exactly at its edges. */
+function clipToCell(points: LngLat[], cell: GridCell): LngLat[][] {
+    const pieces: LngLat[][] = [];
+    let open = false;
+    for (let i = 1; i < points.length; i++) {
+        const [x, y] = points[i - 1];
+        const dx = points[i][0] - x;
+        const dy = points[i][1] - y;
+        let t0 = 0;
+        let t1 = 1;
+        for (const [step, room] of [[-dx, x - cell.west], [dx, cell.east - x], [-dy, y - cell.south], [dy, cell.north - y]]) {
+            if (step === 0) {
+                if (room < 0) {
+                    t1 = -1;
+                }
+            } else if (step < 0) {
+                t0 = Math.max(t0, room / step);
+            } else {
+                t1 = Math.min(t1, room / step);
+            }
+        }
+        if (t0 >= t1) {
+            open = false;
+            continue;
+        }
+        if (!open || t0 > 0) {
+            pieces.push([[x + t0 * dx, y + t0 * dy]]);
+        }
+        pieces[pieces.length - 1].push([x + t1 * dx, y + t1 * dy]);
+        open = t1 === 1;
+    }
+    return pieces;
+}
+
+/** West, south, east, north of a cell in its own zone, in metres; northing is negative south of the equator. */
+function cellRange(cell: GridCell): [number, number, number, number] {
+    const range: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+    const steps = 8;
+    for (let i = 0; i <= steps; i++) {
+        const lng = cell.west + ((cell.east - cell.west) * i) / steps - cell.turn;
+        const lat = cell.south + ((cell.north - cell.south) * i) / steps;
+        for (const p of [[lng, cell.south], [lng, cell.north], [cell.west - cell.turn, lat], [cell.east - cell.turn, lat]] as LngLat[]) {
+            const utm = toUtm(p, cell.zone);
+            const northing = utm.hemisphere === 'S' ? utm.northing - 10000000 : utm.northing;
+            range[0] = Math.min(range[0], utm.easting);
+            range[1] = Math.min(range[1], northing);
+            range[2] = Math.max(range[2], utm.easting);
+            range[3] = Math.max(range[3], northing);
+        }
+    }
+    return range;
+}
+
 /**
- * UTM grid lines covering the given bounds in the zone of the bounds centre.
- * Lines are densified so they curve correctly in Web Mercator.
+ * UTM grid lines covering the given bounds (west, south, east, north). Each UTM zone in view gets its
+ * own lines, cut at the zone limit, and the limit itself is drawn with both zone numbers. When the view
+ * would need more than `maxLines`, the next coarser grid is drawn instead (100 m, 1 km, 10 km, 100 km).
+ * Lines have intermediate points so they curve correctly in Web Mercator.
  */
 export function utmGrid(bounds: [number, number, number, number], spacing: number, maxLines = 160): GridLine[] {
-    const center: LngLat = [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2];
-    const zone = utmZone(center);
-    const hemi = center[1] < 0 ? 'S' : 'N';
-    const corners = [[bounds[0], bounds[1]], [bounds[2], bounds[1]], [bounds[2], bounds[3]], [bounds[0], bounds[3]]] as LngLat[];
-    const utm = corners.map((c) => toUtm(c, zone));
-    const minE = Math.floor(Math.min(...utm.map((u) => u.easting)) / spacing) * spacing;
-    const maxE = Math.ceil(Math.max(...utm.map((u) => u.easting)) / spacing) * spacing;
-    const minN = Math.floor(Math.min(...utm.map((u) => u.northing)) / spacing) * spacing;
-    const maxN = Math.ceil(Math.max(...utm.map((u) => u.northing)) / spacing) * spacing;
-    if ((maxE - minE) / spacing + (maxN - minN) / spacing > maxLines) {
+    // A margin of one square, so that lines reach past the edge of the view.
+    const padLat = spacing / 110000;
+    const padLng = padLat / Math.max(0.1, Math.cos(Math.max(Math.abs(bounds[1]), Math.abs(bounds[3])) * RAD));
+    const south = Math.max(-80, bounds[1] - padLat);
+    const north = Math.min(84, bounds[3] + padLat);
+    const west = bounds[0] - padLng;
+    const east = Math.min(bounds[2] + padLng, west + 360);
+    if (!(south < north) || !(west < east)) {
         return [];
     }
-    const lines: GridLine[] = [];
-    const steps = 12;
+    const cells = gridCells(west, south, east, north);
+    const ranges = cells.map(cellRange);
+    let step = spacing;
+    const count = () => ranges.reduce((sum, r) => sum + (r[2] - r[0]) / step + (r[3] - r[1]) / step, 0);
+    while (count() > maxLines) {
+        if (step >= 100000) {
+            return [];
+        }
+        step *= 10;
+    }
     const label = (value: number) => {
-        const within = Math.round(value % 100000);
-        return spacing >= 1000 ? String(Math.floor(within / 1000)).padStart(2, '0') : String(Math.floor(within / 100)).padStart(3, '0');
+        const within = Math.round(((value % 100000) + 100000) % 100000);
+        return step >= 1000 ? String(Math.floor(within / 1000)).padStart(2, '0') : String(Math.floor(within / 100)).padStart(3, '0');
     };
-    for (let e = minE; e <= maxE; e += spacing) {
-        const coordinates: LngLat[] = [];
-        for (let i = 0; i <= steps; i++) {
-            coordinates.push(fromUtm(zone, hemi, e, minN + ((maxN - minN) * i) / steps));
+    const lines: GridLine[] = [];
+    cells.forEach((cell, index) => {
+        const [minE, minN, maxE, maxN] = ranges[index];
+        const steps = 12;
+        const add = (value: number, at: (part: number) => [number, number]) => {
+            const points: LngLat[] = [];
+            for (let i = 0; i <= steps; i++) {
+                const [easting, northing] = at(i / steps);
+                // 'N' for both hemispheres: the northing is signed here.
+                const p = fromUtm(cell.zone, 'N', easting, northing);
+                points.push([p[0] + cell.turn, p[1]]);
+            }
+            for (const coordinates of clipToCell(points, cell)) {
+                lines.push({ coordinates, label: label(value), major: value % (step * 10) === 0 });
+            }
+        };
+        for (let e = Math.ceil(minE / step) * step; e <= maxE; e += step) {
+            add(e, (part) => [e, minN + (maxN - minN) * part]);
         }
-        lines.push({ coordinates, label: label(e), major: e % (spacing * 10) === 0 });
-    }
-    for (let n = minN; n <= maxN; n += spacing) {
-        const coordinates: LngLat[] = [];
-        for (let i = 0; i <= steps; i++) {
-            coordinates.push(fromUtm(zone, hemi, minE + ((maxE - minE) * i) / steps, n));
+        for (let n = Math.ceil(minN / step) * step; n <= maxN; n += step) {
+            add(n, (part) => [minE + (maxE - minE) * part, n]);
         }
-        lines.push({ coordinates, label: label(n), major: n % (spacing * 10) === 0 });
-    }
+        const next = cells[index + 1];
+        if (next && next.west === cell.east && next.south === cell.south) {
+            lines.push({ coordinates: [[cell.east, cell.south], [cell.east, cell.north]], label: `${cell.zone} | ${next.zone}`, major: true });
+        }
+    });
     return lines;
 }

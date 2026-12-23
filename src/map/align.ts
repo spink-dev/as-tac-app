@@ -1,19 +1,20 @@
 import type { Map as MlMap, MapMouseEvent, MapTouchEvent, PointLike } from 'maplibre-gl';
 import { create } from 'zustand';
 import { useUi, toast } from '../core/store/ui';
-import { useProject } from '../core/store/project';
+import { onProjectChange, useProject } from '../core/store/project';
 import { fitFromControlPoints, setImagePlacement, transformCorners, validCorners } from '../core/images';
 import { georefFromCorners, lngLatToPixel, pixelToLngLat, type Corners } from '../core/geo/affine';
-import type { LngLat } from '../core/model/schema';
+import type { ImageOverlay, LngLat } from '../core/model/schema';
 import { setSourceData } from './planLayers';
 import { previewImageCorners } from './images';
 import { t } from '../i18n';
 import { canEdit } from '../core/actions';
 
-/** Session state of the alignment tool. `preview` holds corners while a handle is dragged. */
-export const useAlign = create<{ pendingPx: [number, number] | null; moveBound: boolean; preview: { id: string; corners: Corners } | null }>(() => ({
+/** Session state of the alignment tool. `preview` holds corners while a handle is dragged; `focusPair` is the pair picked in the list. */
+export const useAlign = create<{ pendingPx: [number, number] | null; moveBound: boolean; focusPair: number | null; preview: { id: string; corners: Corners } | null }>(() => ({
     pendingPx: null,
     moveBound: true,
+    focusPair: null,
     preview: null,
 }));
 
@@ -58,12 +59,16 @@ export function renderAlign(map: MlMap) {
         features.push(pt([(c[0][0] + c[2][0]) / 2, (c[0][1] + c[2][1]) / 2], { id: image.id, role: 'move', index: 0 }));
     }
     const georef = georefFromCorners(c, image.width, image.height);
-    for (const cp of image.controlPoints ?? []) {
+    const focus = useAlign.getState().focusPair;
+    (image.controlPoints ?? []).forEach((cp, index) => {
         const onImage = pixelToLngLat(georef, cp.px);
         features.push(ln([onImage, cp.lngLat]));
         features.push(pt(cp.lngLat, { id: image.id, role: 'vertex', index: -1 }));
         features.push(pt(onImage, { id: image.id, role: 'mid', index: -1 }));
-    }
+        if (index === focus) {
+            features.push(pt(cp.lngLat, { id: image.id, role: 'move', index: -1 }));
+        }
+    });
     const pending = useAlign.getState().pendingPx;
     if (pending) {
         features.push(pt(pixelToLngLat(georef, pending), { id: image.id, role: 'move', index: -1 }));
@@ -95,6 +100,8 @@ export function cancelAlign(): boolean {
 
 interface Drag {
     imageId: string;
+    /** The image when the drag began: tells a partner's change during it from one's own. */
+    image: ImageOverlay;
     role: 'corner' | 'move';
     index: number;
     start: LngLat;
@@ -107,6 +114,8 @@ interface Drag {
 export function installAlign(map: MlMap): () => void {
     let drag: Drag | null = null;
     let suppress = 0;
+    /** The image when the first half of the current pair was set. */
+    let pairStart: ImageOverlay | null = null;
     const coarse = window.matchMedia('(pointer: coarse)').matches;
 
     const handleAt = (point: { x: number; y: number }) => {
@@ -146,6 +155,10 @@ export function installAlign(map: MlMap): () => void {
 
     const onDown = (event: MapMouseEvent | MapTouchEvent) => {
         abort();
+        if (alignActive()) {
+            // Image point and map point are often close together: two quick taps set a pair, they don't zoom.
+            map.doubleClickZoom.disable();
+        }
         const original = event.originalEvent;
         if (original instanceof MouseEvent && original.button !== 0) {
             return;
@@ -165,7 +178,7 @@ export function installAlign(map: MlMap): () => void {
         event.preventDefault();
         const panWasEnabled = map.dragPan.isEnabled();
         map.dragPan.disable();
-        drag = { imageId: image.id, ...handle, start, startPoint: { x: event.point.x, y: event.point.y }, corners: image.corners, preview: null, panWasEnabled };
+        drag = { imageId: image.id, image, ...handle, start, startPoint: { x: event.point.x, y: event.point.y }, corners: image.corners, preview: null, panWasEnabled };
     };
 
     const onMove = (event: MapMouseEvent | MapTouchEvent) => {
@@ -200,15 +213,15 @@ export function installAlign(map: MlMap): () => void {
         if (!drag) {
             return;
         }
-        const { imageId, preview } = drag;
+        const { imageId, image: startImage, preview } = drag;
         release();
         if (!preview) {
             return;
         }
         suppress = performance.now();
         // Manual placement replaces any control-point fit.
-        if (!setImagePlacement(imageId, preview, { controlPoints: undefined, fit: { method: 'manual' } }, useAlign.getState().moveBound, `align-drag:${imageId}:${suppress}`)) {
-            // Refused (bound objects would leave the world, image locked meanwhile, read-only): snap back.
+        if (!setImagePlacement(imageId, preview, { controlPoints: undefined, fit: { method: 'manual' } }, useAlign.getState().moveBound, `align-drag:${imageId}:${suppress}`, startImage)) {
+            // Refused (a partner placed it meanwhile, bound objects would leave the world, image locked meanwhile, read-only): snap back.
             const image = useProject.getState().project?.images.find((i) => i.id === imageId);
             if (image) {
                 previewImageCorners(map, image, null);
@@ -233,14 +246,16 @@ export function installAlign(map: MlMap): () => void {
                 toast(t('align.pickImage'), { tone: 'warn' });
                 return;
             }
+            pairStart = image;
             useAlign.setState({ pendingPx: [Math.round(px[0] * 10) / 10, Math.round(px[1] * 10) / 10] });
             return;
         }
-        const controlPoints = [...(image.controlPoints ?? []), { px: pending, lngLat: p }].slice(-64);
+        const start = pairStart?.id === image.id ? pairStart : image;
+        const controlPoints = [...(start.controlPoints ?? []), { px: pending, lngLat: p }].slice(-64);
         const key = `align-cp:${image.id}:${controlPoints.length}`;
         if (controlPoints.length < 2) {
             useAlign.setState({ pendingPx: null });
-            setImagePlacement(image.id, image.corners, { controlPoints }, false, key);
+            setImagePlacement(image.id, start.corners, { controlPoints }, false, key, start);
             return;
         }
         const result = fitFromControlPoints(image, controlPoints);
@@ -250,7 +265,7 @@ export function installAlign(map: MlMap): () => void {
             return;
         }
         useAlign.setState({ pendingPx: null });
-        setImagePlacement(image.id, result.corners, { controlPoints, fit: result.fit }, useAlign.getState().moveBound, key);
+        setImagePlacement(image.id, result.corners, { controlPoints, fit: result.fit }, useAlign.getState().moveBound, key, start);
     };
 
     const onCancel = () => {
@@ -281,10 +296,19 @@ export function installAlign(map: MlMap): () => void {
         }
     };
     const unsub = [
+        onProjectChange((_, next, source) => {
+            // One's own edits between the two taps (deleting a pair, undo) are no conflict.
+            if (pairStart && source !== 'remote') {
+                pairStart = next?.images.find((image) => image.id === pairStart?.id) ?? null;
+            }
+        }),
         useUi.subscribe((state, prev) => {
             if (state.imageEditId !== prev.imageEditId) {
                 abort();
-                useAlign.setState({ pendingPx: null });
+                useAlign.setState({ pendingPx: null, focusPair: null });
+                if (!state.imageEditId && state.tool === 'select') {
+                    map.doubleClickZoom.enable();
+                }
                 // MapView re-renders the edit layer (selection handles or alignment) on this change.
             }
         }),

@@ -1,5 +1,5 @@
 import type { ControlPoint, LngLat } from '../model/schema';
-import { centroid, localProjector } from './geo';
+import { centroid, distanceM, localProjector } from './geo';
 
 /** x' = a*x + b*y + c ; y' = d*x + e*y + f   (image pixels → local metres) */
 export interface Affine {
@@ -187,4 +187,86 @@ export function placeImage(center: LngLat, width: number, height: number, meters
 export function remapThroughImage(p: LngLat, from: Corners, to: Corners, width: number, height: number): LngLat {
     const px = lngLatToPixel(georefFromCorners(from, width, height), p);
     return pixelToLngLat(georefFromCorners(to, width, height), px);
+}
+
+/** Ratio of the largest to the smallest stretch of the pixel to metre mapping (1 = no distortion). */
+export function anisotropy(affine: Affine): number {
+    const sum = affine.a ** 2 + affine.b ** 2 + affine.d ** 2 + affine.e ** 2;
+    const det = Math.abs(affine.a * affine.e - affine.b * affine.d);
+    const root = Math.sqrt(Math.max(0, sum * sum - 4 * det * det));
+    const max = Math.sqrt((sum + root) / 2);
+    const min = Math.sqrt(Math.max(0, (sum - root) / 2));
+    return min > 0 ? max / min : Infinity;
+}
+
+export interface LeaveOneOut {
+    rmsM: number;
+    maxM: number;
+    /** Per pair: how far the alignment by all the other pairs misses it. */
+    errorsM: number[];
+}
+
+/** Pairs needed so that the others still determine the fit when one is left out. */
+const LOO_MIN = { similarity: 3, affine: 4 } as const;
+
+/**
+ * Leave-one-out error: every pair is predicted from the others. Unlike the residuals of the fit,
+ * which shrink towards zero with few pairs, this is an honest guess for places near the pairs.
+ * `null` when there are too few pairs or the others would not determine the fit.
+ */
+export function leaveOneOut(points: ControlPoint[], method: 'similarity' | 'affine'): LeaveOneOut | null {
+    if (points.length < LOO_MIN[method]) {
+        return null;
+    }
+    try {
+        const errorsM = points.map((point, i) => {
+            const { georef } = fitControlPoints(points.filter((_, k) => k !== i), method);
+            return distanceM(pixelToLngLat(georef, point.px), point.lngLat);
+        });
+        const rmsM = Math.sqrt(errorsM.reduce((sum, e) => sum + e * e, 0) / errorsM.length);
+        return Number.isFinite(rmsM) ? { rmsM, maxM: Math.max(...errorsM), errorsM } : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The fit to use for a set of pairs: similarity, unless an affine fit (which also absorbs skewed or
+ * stretched scans) predicts left-out pairs better and does not distort the map implausibly.
+ */
+export function bestFit(points: ControlPoint[]): FitResult & { loo: LeaveOneOut | null } {
+    const similarity = leaveOneOut(points, 'similarity');
+    const affine = leaveOneOut(points, 'affine');
+    if (affine && (!similarity || affine.rmsM < similarity.rmsM)) {
+        const result = fitControlPoints(points, 'affine');
+        if (anisotropy(result.georef.affine) <= 1.5) {
+            return { ...result, loo: affine };
+        }
+    }
+    return { ...fitControlPoints(points, 'similarity'), loo: similarity };
+}
+
+/** Share of the image inside the convex hull of the pairs, 0 to 1. */
+export function hullShare(points: ControlPoint[], width: number, height: number): number {
+    const sorted = points.map((p) => p.px).sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+    const half = (list: [number, number][]) => {
+        const chain: [number, number][] = [];
+        for (const p of list) {
+            while (chain.length >= 2) {
+                const [a, b] = chain.slice(-2);
+                if ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0) {
+                    break;
+                }
+                chain.pop();
+            }
+            chain.push(p);
+        }
+        return chain.slice(0, -1);
+    };
+    const hull = [...half(sorted), ...half([...sorted].reverse())];
+    const area = hull.reduce((sum, p, i) => {
+        const q = hull[(i + 1) % hull.length];
+        return sum + p[0] * q[1] - q[0] * p[1];
+    }, 0) / 2;
+    return Math.abs(area) / (width * height);
 }

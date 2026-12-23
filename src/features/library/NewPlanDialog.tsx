@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Download, Map as MapIcon, WifiOff } from 'lucide-react';
+import { Download, Search, WifiOff } from 'lucide-react';
 import { areaErrorText, isNetworkError } from '../areas/areaErrors';
 import { useT, formatBytes } from '../../i18n';
 import { Button, Dialog, Field, ICON } from '../../ui/components';
@@ -13,11 +13,17 @@ import { createProject } from '../../core/model/factory';
 import { createAndOpen } from '../../core/store/route';
 import { MAHLWINKEL_EVENTS, buildMahlwinkelProject } from '../../core/templates/mahlwinkel';
 import { toast } from '../../core/store/ui';
+import { MAX } from '../../core/model/schema';
+import { listProjects } from '../../core/storage/projects';
+import type { PlanDraft } from '../areas/downloads';
+import { TerrainDownload } from '../terrain/TerrainDownload';
+import { defaultPlanName, matches, searchFields } from './model';
+import { MapPreview } from './preview/MapPreview';
 
 export function NewPlanDialog() {
     const t = useT();
     const open = useDialogs((state) => state.open === 'newPlan');
-    const payload = useDialogs((state) => state.payload as { areaId?: string; country?: string } | null);
+    const payload = useDialogs((state) => state.payload as { areaId?: string; country?: string; draft?: PlanDraft } | null);
     const hide = useDialogs((state) => state.hide);
     const show = useDialogs((state) => state.show);
     const nameId = useId();
@@ -29,6 +35,8 @@ export function NewPlanDialog() {
     const [template, setTemplate] = useState<string>('');
     const [installed, setInstalled] = useState<AreaMeta[] | null>(null);
     const countries = useCountries();
+    const [query, setQuery] = useState('');
+    const [taken, setTaken] = useState<ReadonlySet<string>>(new Set());
     const [busy, setBusy] = useState<number | null>(null);
     // The chosen field could not be loaded for lack of network: said here, with Mahlwinkel offered
     // (a toast's button would sit behind the modal dialog).
@@ -43,6 +51,7 @@ export function NewPlanDialog() {
     const loadedFor = useRef(-1);
     const refined = useRef(false);
     const pendingCountry = useRef<string | null>(null);
+    const searchId = useId();
     const areasRef = useRef<HTMLDivElement>(null);
     const installedIds = (list: AreaMeta[] | null) => new Set((list ?? []).map((area) => area.id));
 
@@ -56,8 +65,11 @@ export function NewPlanDialog() {
                     setInstalled(list);
                 }
             });
-            setName('');
-            setTemplate('');
+            // Back from «Anderes Gebiet herunterladen»: what was typed before is still there.
+            setName(payload?.draft?.name ?? '');
+            setTemplate(payload?.draft && !payload.areaId ? payload.draft.template : '');
+            setQuery('');
+            void listProjects().then((rows) => setTaken(new Set(rows.map((row) => row.name)))).catch(() => undefined);
             setBusy(null);
             setNetworkProblem(null);
             refined.current = false;
@@ -66,6 +78,10 @@ export function NewPlanDialog() {
                 picked.current = true;
                 setAreaId(payload.areaId);
                 setCountry(defaultCountry(payload.areaId));
+            } else if (payload?.draft) {
+                picked.current = true;
+                setAreaId(payload.draft.areaId);
+                setCountry(defaultCountry(payload.draft.areaId));
             } else if (payload?.country) {
                 // «Feld wählen»: a field of that country, whatever was chosen last time.
                 picked.current = true;
@@ -116,13 +132,17 @@ export function NewPlanDialog() {
     }, [open, installed, areaId]);
 
     const here = installed ?? [];
-    const fields = (countries.find((group) => group.country === country)?.areas ?? []).map((area) => ({
+    const searching = query.trim().length > 0;
+    const fields = (searching ? searchFields(query, locale) : countries.find((group) => group.country === country)?.areas ?? []).map((area) => ({
         id: area.id,
         name: area.name,
         meta: `${area.place} · ${here.some((i) => i.id === area.id) ? t('area.installed') : t('area.onFirstUse', { size: formatBytes(area.bytes) })}`,
     }));
-    const own = here.filter((area) => !isBundled(area.id)).map((area) => ({ id: area.id, name: area.name, meta: `${t('area.installed')} · ${formatBytes(area.byteSize)}` }));
+    const own = here.filter((area) => !isBundled(area.id) && (!searching || matches(query, area.name))).map((area) => ({ id: area.id, name: area.name, meta: `${t('area.installed')} · ${formatBytes(area.byteSize)}` }));
     const ownLabel = useId();
+    const chosenHere = here.find((area) => area.id === areaId);
+    const chosenName = bundledArea(areaId)?.name ?? chosenHere?.name ?? null;
+    const proposed = defaultPlanName(areaId === '__none' ? null : chosenName, t('library.fallbackName'), locale, taken);
     const templates = areaId === 'mahlwinkel' ? MAHLWINKEL_EVENTS : [];
 
     function chooseArea(id: string) {
@@ -163,7 +183,7 @@ export function NewPlanDialog() {
             const area = areaId === '__none' ? undefined : (await listAreas()).find((candidate) => candidate.id === areaId);
             const project = template && areaId === 'mahlwinkel'
                 ? buildMahlwinkelProject(template, name.trim() || undefined)
-                : createProject({ name: name || t('library.new'), areaId: areaId === '__none' ? null : areaId, center: area ? areaCenter(area.bounds) : undefined, zoom: 14 });
+                : createProject({ name: name.trim() || proposed, areaId: areaId === '__none' ? null : areaId, center: area ? areaCenter(area.bounds) : undefined, zoom: 14 });
             hide();
             await createAndOpen(project);
         } catch (error) {
@@ -200,23 +220,30 @@ export function NewPlanDialog() {
                     id={nameId}
                     className="input"
                     value={name}
-                    placeholder={t('new.namePlaceholder')}
+                    placeholder={MAHLWINKEL_EVENTS.find((event) => event.id === template)?.name ?? proposed}
+                    maxLength={MAX.projectName}
                     onChange={(event) => setName(event.target.value)}
                     onKeyDown={(event) => {
                         if (event.key === 'Enter') {
                             void create();
                         }
                     }}
-                    autoFocus
+                    data-autofocus
                 />
             </Field>
             <div className="field">
                 <span className="field__label">{t('new.area')}</span>
-                <CountrySelect value={country} onChange={pickCountry} />
+                <div className="lib-search">
+                    <label htmlFor={searchId} className="sr-only">{t('library.searchFields')}</label>
+                    <Search size={18} aria-hidden="true" />
+                    <input id={searchId} type="search" className="input" value={query} placeholder={t('library.searchFields')} onChange={(event) => setQuery(event.target.value)} data-testid="new-plan-search" />
+                </div>
+                {searching ? null : <CountrySelect value={country} onChange={pickCountry} />}
+                {searching && fields.length + own.length === 0 ? <p className="field__hint" role="status">{t('library.noFieldHit')}</p> : null}
                 <div className="choice-list" role="radiogroup" aria-label={t('new.area')} data-testid="new-plan-areas" ref={areasRef}>
                     {fields.map((area) => (
                         <button key={area.id} type="button" role="radio" aria-checked={areaId === area.id} className="choice" onClick={() => pickArea(area.id)}>
-                            <MapIcon {...ICON} />
+                            <MapPreview areaId={area.id} installed={here.find((i) => i.id === area.id)} size={0.4} className="area-row__map" />
                             <span className="choice__main">
                                 <span className="choice__title">{area.name}</span>
                                 <span className="choice__meta">{area.meta}</span>
@@ -226,7 +253,7 @@ export function NewPlanDialog() {
                     {own.length ? <div className="choice-list__label" id={ownLabel} aria-hidden="true">{t('area.own')}</div> : null}
                     {own.map((area) => (
                         <button key={area.id} type="button" role="radio" aria-checked={areaId === area.id} aria-describedby={ownLabel} className="choice" onClick={() => pickArea(area.id)}>
-                            <MapIcon {...ICON} />
+                            <MapPreview areaId={area.id} installed={here.find((i) => i.id === area.id)} size={0.4} className="area-row__map" />
                             <span className="choice__main">
                                 <span className="choice__title">{area.name}</span>
                                 <span className="choice__meta">{area.meta}</span>
@@ -239,13 +266,14 @@ export function NewPlanDialog() {
                         </span>
                     </button>
                 </div>
-                <button type="button" className="choice choice--action choice--standalone" onClick={() => show('areaDownload', { returnTo: 'newPlan' })}>
+                <button type="button" className="choice choice--action choice--standalone" onClick={() => show('areaDownload', { returnTo: 'newPlan', draft: { name, template, areaId }, query: fields.length === 0 ? query.trim() : undefined })}>
                     <Download {...ICON} />
                     <span className="choice__main">
                         <span className="choice__title">{t('new.downloadArea')}</span>
                     </span>
                 </button>
                 <span className="field__hint">{t('new.areaHint')}</span>
+                {chosenHere ? <TerrainDownload key={chosenHere.id} area={chosenHere} /> : null}
                 {networkProblem ? (
                     <div className="notice notice--warn" role="alert" data-testid="new-plan-network">
                         <WifiOff {...ICON} />

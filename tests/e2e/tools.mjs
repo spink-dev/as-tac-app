@@ -22,7 +22,7 @@ const fail = (message) => {
 };
 await page.goto(base);
 await page.getByTestId('new-plan').click();
-await page.locator('input.input').first().fill('Werkzeugtest');
+await page.locator('dialog[open] input.input:not([type=search])').first().fill('Werkzeugtest');
 await page.getByTestId('create-plan').click();
 await page.waitForSelector('.maplibregl-canvas');
 await page.waitForTimeout(1500);
