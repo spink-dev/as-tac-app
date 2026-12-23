@@ -11,6 +11,7 @@
 - **Feld und Genauigkeit:** Distanzen und Flächen auf dem Ellipsoid, wählbarer Nordbezug (geografisch, magnetisch nach WMM2025, Gitter), MGRS an Zonengrenzen, Genauigkeit der Bildausrichtung. Pfade lassen sich auch in Plänen aufnehmen, die man nur ansehen darf; sie bleiben auf dem Gerät.
 - **Speichern:** Änderungen überstehen sofortiges Neuladen und Schliessen; zwei Fenster überschreiben sich nicht mehr, der zweite Stand wird eine Kopie; Reparatur beschädigter Pläne; kürzere Links und QR-Codes. Ältere App-Versionen melden bei den kurzen QR-Codes «neuere Version».
 - **Server (optional):** neue Migration `20261223000001_live_limits.sql` mit Grenzen für den kostenlosen Supabase-Tarif, Verlauf und Ansichtslink. Sie muss vor dem Ausliefern dieser Version eingespielt werden; Einrichtung in `supabase/README.md`.
+- **Live-Server mit Schlüssel:** Pläne live schalten kann nur, wer den Server mit einem Schlüssel freigeschaltet hat; Eingeladene brauchen keinen. Der Server prüft das selbst (Migration `20261223000002_live_keys.sql`), Schlüssel lassen sich sperren (`supabase/README.md`).
 - **Nicht geprüft:** echte Telefone, Safari, ein echtes Supabase-Projekt.
 
 ## 1.0.0-alpha.5 — 2026-11-09
