@@ -36,14 +36,15 @@ export function CommandPalette() {
         if (!open) {
             return;
         }
-        setQuery('');
-        setActive(0);
         // Restore focus to where it was (e.g. the toolbar button) when the palette closes.
         const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         // Focus right away so fast typing after the shortcut isn't lost; rAF covers late mounts.
         input.current?.focus();
         requestAnimationFrame(() => input.current?.focus());
         return () => {
+            // Clear on close: a reopened palette must be empty in its first frame, before it takes focus.
+            setQuery('');
+            setActive(0);
             if (previous?.isConnected) {
                 previous.focus();
             }
