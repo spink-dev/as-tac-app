@@ -1,0 +1,14 @@
+{
+	"pid": 3528,
+	"port": 9000,
+	"url": "http://localhost:9000",
+	"urls": {
+		"local": [
+			"http://localhost:9000/"
+		],
+		"network": [],
+		"networkInterfaceNames": []
+	},
+	"background": false,
+	"startedAt": "2026-10-01T14:21:52.787Z"
+}
