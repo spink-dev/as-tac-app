@@ -50,6 +50,12 @@ describe('stall-based cut-off for Supabase requests', () => {
         expect(result).toBeInstanceOf(Error);
     });
 
+    it('hands on an answer without content, also when it comes with an empty body', async () => {
+        const answer = { status: 204, body: new ReadableStream(), headers: new Headers() };
+        vi.stubGlobal('fetch', vi.fn(async () => answer));
+        expect(await stallFetch('https://x/rest/v1/rpc/live_unlock')).toBe(answer);
+    });
+
     it('passes a caller abort through', async () => {
         slowServer(5, 10);
         const controller = new AbortController();

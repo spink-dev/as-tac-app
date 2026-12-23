@@ -80,7 +80,8 @@ export function stallFetch(input: RequestInfo | URL, init: RequestInit = {}): Pr
     let timer = setTimeout(() => controller.abort(new DOMException('stalled', 'TimeoutError')), firstByte);
     return fetch(input, { ...init, signal: controller.signal }).then((response) => {
         clearTimeout(timer);
-        if (!response.body) {
+        // "No content" (functions that return nothing): some browsers still hand over an empty body, which `Response` refuses.
+        if (!response.body || response.status === 204 || response.status === 205) {
             return response;
         }
         const reader = response.body.getReader();
@@ -227,6 +228,26 @@ function toEntity(row: Record<string, unknown>): RemoteEntity | null {
         seq: Number(row.seq),
         clientId: typeof row.client_id === 'string' ? row.client_id : null,
     };
+}
+
+/** Whether this account may start live plans. A server without the key migration lets everybody. */
+export async function mayCreatePlans(): Promise<boolean> {
+    try {
+        return Boolean(await rpc('live_may_create', {}));
+    } catch (error) {
+        if (missingFunction(error)) {
+            return true;
+        }
+        throw error;
+    }
+}
+
+/** Unlock starting live plans for this account (signs this device in first when needed). The key is not kept. */
+export async function unlockLive(key: string): Promise<void> {
+    if (!(await currentUser())) {
+        await signInDevice();
+    }
+    await rpc('live_unlock', { p_key: key });
 }
 
 export class SupabaseBackend implements LiveBackend {

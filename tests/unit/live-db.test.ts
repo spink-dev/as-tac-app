@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
-import { startDb } from './live-db-setup';
+import { Client, startDb } from './live-db-setup';
 
 /** Runs the real migrations under PGlite with Supabase's auth.uid() stubbed from a session setting. */
 const owner = crypto.randomUUID();
@@ -39,6 +39,7 @@ beforeAll(async () => {
     for (const id of [owner, admin, viewer, outsider]) {
         await db.query('insert into auth.users (id) values ($1)', [id]);
     }
+    await new Client(db).unlock(owner);
 }, 60000);
 
 afterAll(async () => {

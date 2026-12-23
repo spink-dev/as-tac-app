@@ -71,4 +71,14 @@ export class Client {
         await this.db.query('insert into auth.users (id) values ($1)', [id]);
         return id;
     }
+
+    /** Give accounts the right to start plans, as a key would (keys themselves: live-keys.test.ts). */
+    async unlock(...users: string[]) {
+        await this.root();
+        const label = crypto.randomUUID();
+        await this.call('live_key_create', label, users.length);
+        for (const user of users) {
+            await this.db.query('insert into public.live_creators (user_id, key_id) select $1, id from public.live_keys where label = $2', [user, label]);
+        }
+    }
 }

@@ -42,6 +42,7 @@ beforeEach(async () => {
     await c.root();
     await db.exec('delete from public.live_settings; insert into public.live_settings default values; delete from storage.objects; delete from realtime.messages;');
     [owner, admin, viewer, outsider] = [await c.user(), await c.user(), await c.user(), await c.user()];
+    await c.unlock(owner, outsider);
     await c.as(owner);
     plan = await c.call<string>('live_create_plan', 'Zug Alpha', 'mahlwinkel', 'Sam');
     await join(admin, 'admin', 'Ada');
@@ -593,6 +594,7 @@ describe('upkeep', () => {
         await applyMigrations(old, MIGRATIONS.slice(1));
         expect(await o.rows('select objects from public.live_plans where id = $1', [ids[0]])).toEqual([{ objects: 2 }]);
         expect(await o.rows('select counts from public.live_plans where id = $1', [ids[0]])).toEqual([{ counts: { elements: 2 } }]);
+        await o.unlock(user);
         await o.as(user);
         const info = await o.call<{ bytes: number; pictures: number; role: string }>('live_info', ids[0]);
         expect(info).toMatchObject({ role: 'owner', pictures: 8 });

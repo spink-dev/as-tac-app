@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Copy, Download, LogIn, Radio, Send, Unplug, UserPlus } from 'lucide-react';
+import { Copy, Download, KeyRound, LogIn, Radio, Send, Unplug, UserPlus } from 'lucide-react';
 import { formatBytes, formatTime, useT } from '../../i18n';
 import { useLive } from '../../core/live/state';
 import { usePrefs } from '../../core/store/prefs';
@@ -7,9 +7,10 @@ import { UpdateAction } from '../update/Update';
 import { usePwa } from '../../core/pwa';
 import { useProject } from '../../core/store/project';
 import { toast, useUi } from '../../core/store/ui';
+import { showDialog } from '../../core/store/dialogs';
 import { Button, Empty, Field, Segmented } from '../../ui/components';
 import { createInvite, goLive, loadPictures, myClientId, retryNow, sendChat, unlinkLive } from '../../core/live/session';
-import { currentUser, sendMagicLink, signInDevice, supabaseConfigured } from '../../core/live/supabase';
+import { currentUser, mayCreatePlans, sendMagicLink, supabaseConfigured, unlockLive } from '../../core/live/supabase';
 import { Conflicts } from './Conflicts';
 import { History } from './History';
 import { Members, useLiveAdmin } from './Members';
@@ -24,12 +25,18 @@ function NotLive() {
     const displayName = usePrefs((state) => state.displayName);
     const [user, setUser] = useState<{ id: string; email: string | null; anonymous: boolean } | null>(null);
     const [email, setEmail] = useState('');
+    const [key, setKey] = useState('');
+    const [may, setMay] = useState<boolean | 'checking'>('checking');
     const [busy, setBusy] = useState(false);
     const configured = supabaseConfigured();
     const error = useLive((state) => state.error);
     useEffect(() => {
         if (configured) {
-            void currentUser().then(setUser).catch(() => setUser(null));
+            void currentUser().then(async (next) => {
+                setUser(next);
+                // Unreachable: offer the start anyway, the server decides then.
+                setMay(next ? await mayCreatePlans().catch(() => true) : false);
+            }).catch(() => setUser(null));
         }
     }, [configured]);
     const run = async (fn: () => Promise<void>) => {
@@ -38,7 +45,11 @@ function NotLive() {
             await fn();
         } catch (reason) {
             console.warn('live action failed', reason);
-            toast(reason instanceof Error && reason.message === 'newer' ? t('library.errorNewer') : t('live.failed'), { tone: 'danger' });
+            const code = (reason as { code?: string } | null)?.code;
+            if (code === 'AT007') {
+                setMay(false);
+            }
+            toast(code === 'AT007' ? t('live.keyInvalid') : code === 'AT008' ? t('live.keyUsedUp') : reason instanceof Error && reason.message === 'newer' ? t('library.errorNewer') : t('live.failed'), { tone: 'danger' });
         } finally {
             setBusy(false);
         }
@@ -53,30 +64,47 @@ function NotLive() {
                 <input className="input" maxLength={40} value={displayName} placeholder={t('live.anonymous')} onChange={(event) => usePrefs.getState().set({ displayName: event.target.value })} />
             </Field>
             {configured ? (
-                user ? (
-                    <>
-                        <p className="field__hint">{user.email ? t('live.signedInAs', { email: user.email }) : t('live.anonymousDevice')}</p>
-                        <Button variant="primary" disabled={busy || Boolean(readOnly)} onClick={() => void run(() => goLive('supabase'))} data-testid="go-live"><Radio size={18} /> {t('live.start')}</Button>
-                    </>
-                ) : (
-                    <>
-                        <Button variant="primary" disabled={busy} onClick={() => void run(async () => {
-                            await signInDevice();
-                            setUser(await currentUser());
-                        })}><LogIn size={18} /> {t('live.signInDevice')}</Button>
-                        <form className="row-gap" onSubmit={(event) => {
-                            event.preventDefault();
-                            void run(async () => {
-                                await sendMagicLink(email.trim());
-                                toast(t('live.linkSent', { email: email.trim() }), { tone: 'ok' });
-                            });
-                        }}>
-                            <input className="input" type="email" required value={email} placeholder={t('live.email')} aria-label={t('live.email')} onChange={(event) => setEmail(event.target.value)} />
-                            <Button type="submit" disabled={busy || !email.includes('@')}>{t('live.sendLink')}</Button>
-                        </form>
-                        <p className="field__hint">{t('live.accountHint')}</p>
-                    </>
-                )
+                <>
+                    {user ? <p className="field__hint">{user.email ? t('live.signedInAs', { email: user.email }) : t('live.anonymousDevice')}</p> : null}
+                    {user && may ? (
+                        <Button variant="primary" disabled={busy || may === 'checking' || Boolean(readOnly)} onClick={() => void run(() => goLive('supabase'))} data-testid="go-live"><Radio size={18} /> {t('live.start')}</Button>
+                    ) : (
+                        <>
+                            <p className="field__hint">{t('live.keyLead')}</p>
+                            <form className="stack" onSubmit={(event) => {
+                                event.preventDefault();
+                                void run(async () => {
+                                    await unlockLive(key);
+                                    setKey('');
+                                    setMay(true);
+                                    setUser(await currentUser());
+                                    toast(t('live.unlocked'), { tone: 'ok' });
+                                });
+                            }}>
+                                <Field label={t('live.key')}>
+                                    <input className="input data" type="password" autoComplete="off" spellCheck={false} maxLength={100} value={key} data-testid="live-key" onChange={(event) => setKey(event.target.value)} />
+                                </Field>
+                                <Button type="submit" variant="primary" disabled={busy || !key.trim()} data-testid="live-unlock"><KeyRound size={18} /> {t('live.unlock')}</Button>
+                            </form>
+                            <Button onClick={() => showDialog('join')} data-testid="live-join"><LogIn size={18} /> {t('library.join')}</Button>
+                        </>
+                    )}
+                    {user ? null : (
+                        <>
+                            <form className="row-gap" onSubmit={(event) => {
+                                event.preventDefault();
+                                void run(async () => {
+                                    await sendMagicLink(email.trim());
+                                    toast(t('live.linkSent', { email: email.trim() }), { tone: 'ok' });
+                                });
+                            }}>
+                                <input className="input" type="email" required value={email} placeholder={t('live.email')} aria-label={t('live.email')} onChange={(event) => setEmail(event.target.value)} />
+                                <Button type="submit" disabled={busy || !email.includes('@')}>{t('live.sendLink')}</Button>
+                            </form>
+                            <p className="field__hint">{t('live.accountHint')}</p>
+                        </>
+                    )}
+                </>
             ) : (
                 <>
                     <p className="notice">{t('live.notConfigured')}</p>

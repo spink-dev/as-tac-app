@@ -48,6 +48,9 @@ const BY_CODE: Record<string, FailureKind> = {
     AT004: 'busy',
     // One more object than a plan may hold (`LIMITS`).
     AT006: 'permanent',
+    // Starting a plan needs a key (AT008: used on too many devices). Never about changes waiting here.
+    AT007: 'permanent',
+    AT008: 'permanent',
     PGRST301: 'unauthenticated',
     PGRST302: 'unauthenticated',
     PGRST303: 'unauthenticated',

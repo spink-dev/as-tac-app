@@ -6,6 +6,7 @@ Optionaler Server für die Live-Zusammenarbeit. Ohne ihn funktioniert AS-TAC vol
 
 - Clients schreiben **nie** direkt in Tabellen. Jede Änderung ist eine `security definer`-Funktion mit festem `search_path`, die zuerst die Rolle prüft (`live_require`).
 - Lesen über RLS: nur Mitglieder eines Plans sehen Plan, Mitglieder und Objekte. Der Admin-Chat ist für Zuschauer unsichtbar. Einladungen sind ohne Funktion gar nicht lesbar.
+- Schlüssel: Einen Plan live schalten kann nur ein Konto, das den Server mit einem Schlüssel freigeschaltet hat (`live_unlock`, geprüft in `live_create_plan`). Adresse und Publishable Key stehen offen im Build, darum prüft der Server und nicht die App. Eingeladene brauchen keinen Schlüssel und können selbst keine Pläne anlegen, auch nicht nach einer Übergabe des Besitzes. Gespeichert ist nur der SHA-256.
 - Rollen: `owner` (genau einer, nicht entfernbar), `admin` (planen, Zuschauer einladen, chatten), `viewer` (nur lesen). Admin-Einladungen erstellt nur der Besitzer. Ein Code nimmt nur neue Mitglieder auf und ändert nie die Rolle eines bestehenden Mitglieds (auch nicht nach oben) und vergibt nie `owner`; er gilt nur, solange seine Erstellerin die Rolle dafür noch hat. Rollen ändert allein der Besitzer (`live_set_role`); wer zum Zuschauer wird, verliert seine offenen Einladungen. Entfernte Mitglieder werden gesperrt und kommen mit keinem Code zurück, bis der Besitzer die Sperre aufhebt (`live_unban`); einzelne Codes widerruft `live_revoke_invite`.
 - Gleichzeitigkeit: Jede Operation trägt die Version, auf der sie beruht (`base`). `live_push` wendet sie nur an, wenn diese Version noch aktuell ist, sonst kommt der aktuelle Serverwert als Konflikt zurück. Ein Objekt reist unter seiner eigenen ID (`data.id` = `entityId`, ausser `meta`/`order`). Löschungen bleiben als Grabstein (`data = null`) mit Sequenznummer sichtbar.
 - Client: Jede noch nicht bestätigte Änderung liegt pro Objekt in IndexedDB (`liveOutbox`) und übersteht Neuladen und Funklöcher. Ein Konflikt wird nur gemeldet, wenn beide Seiten wirklich Verschiedenes wollen; eine verlorene Bestätigung oder eine unveränderte Gegenseite wird still aufgelöst.
@@ -27,11 +28,12 @@ Optionaler Server für die Live-Zusammenarbeit. Ohne ihn funktioniert AS-TAC vol
 ## Einrichten (kostenlos, etwa 15 Minuten)
 
 1. Auf [supabase.com](https://supabase.com/dashboard) ein **neues** Projekt im Free-Plan anlegen, keine bestehende Datenbank verwenden. Region in der Nähe wählen, z. B. Zürich oder Frankfurt. Keine Kreditkarte hinterlegen: Dann kann nichts verrechnet werden.
-2. Im [SQL-Editor](https://supabase.com/dashboard/project/_/sql/new) beide Dateien nacheinander ausführen, in dieser Reihenfolge:
+2. Im [SQL-Editor](https://supabase.com/dashboard/project/_/sql/new) alle Dateien nacheinander ausführen, in dieser Reihenfolge:
    1. `migrations/20261108000001_live.sql`
    2. `migrations/20261223000001_live_limits.sql`
+   3. `migrations/20261223000002_live_keys.sql`
 
-   Läuft der Server schon mit der ersten, nur die zweite ausführen. Bestehende Pläne, Mitglieder und ältere App-Versionen bleiben nutzbar. Pläne, die schon über einer Grenze liegen, bleiben lesbar und lassen sich verkleinern, aber nicht vergrössern.
+   Läuft der Server schon, nur die fehlenden ausführen. Bestehende Pläne, Mitglieder und ältere App-Versionen bleiben nutzbar. Pläne, die schon über einer Grenze liegen, bleiben lesbar und lassen sich verkleinern, aber nicht vergrössern.
 3. Authentication → Sign In / Providers: «Allow anonymous sign-ins» einschalten ([Anleitung](https://supabase.com/docs/guides/auth/auth-anonymous)). Optional E-Mail mit Magic Link; dann unter URL Configuration die Adresse der App als Redirect-URL eintragen.
 4. Realtime → Settings: öffentlichen Zugriff ausschalten, sodass nur private Kanäle möglich sind ([Anleitung](https://supabase.com/docs/guides/realtime/authorization)).
 5. Project Settings → API Keys: Projekt-URL und **Publishable Key** kopieren und im App-Ordner in `.env` eintragen:
@@ -40,7 +42,24 @@ Optionaler Server für die Live-Zusammenarbeit. Ohne ihn funktioniert AS-TAC vol
    VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
    ```
    Nie `service_role` oder `sb_secret` verwenden. Die Werte werden beim Build eingebunden (`npm run build`, Docker: `--build-arg`, Vercel: Environment Variables).
-6. Mit zwei Geräten prüfen, siehe unten.
+6. Einen Schlüssel erstellen, siehe unten.
+7. Mit zwei Geräten prüfen, siehe unten.
+
+### Schlüssel für das Live-Schalten
+
+Alles im [SQL-Editor](https://supabase.com/dashboard/project/_/sql/new). Den Schlüssel im Passwortmanager ablegen und nie in Chat, Repo oder Build.
+
+```sql
+-- Erstellen: Name und Anzahl Geräte (Konten). Der Schlüssel erscheint nur dieses eine Mal.
+select live_key_create('Name', 5);
+-- Übersicht
+select k.label, k.created_at, k.revoked_at, k.accounts, count(c.user_id) as used
+from live_keys k left join live_creators c on c.key_id = k.id group by k.id order by k.id;
+-- Sperren: ab sofort keine neuen Pläne mehr. Bestehende Pläne laufen weiter.
+select live_key_revoke('Name');
+```
+
+«Allow anonymous sign-ins» bleibt eingeschaltet, denn Eingeladene melden sich so an. Ein solches Konto allein kann nichts lesen und nichts anlegen. Wer den Server für alle öffnen will: `update live_settings set creation_needs_key = false;`
 
 ### Optional: Turnstile gegen automatische Konten
 

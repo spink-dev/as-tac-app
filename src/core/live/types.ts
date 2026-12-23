@@ -53,7 +53,7 @@ export interface EditingMessage {
  * Errors of a backend keep their message ('forbidden', 'unauthenticated', '<sqlstate> <text>') and
  * carry the HTTP status and the SQLSTATE or PostgREST code. Own codes (supabase/migrations):
  * AT001 object too large, AT002 plan full, AT003 server nearly full, AT004 too much written in an
- * hour, AT005 view link not valid.
+ * hour, AT005 view link not valid, AT007 no valid key to start plans, AT008 key used on too many devices.
  */
 export type LiveError = Error & { status?: number; code?: string; permanent?: boolean };
 
