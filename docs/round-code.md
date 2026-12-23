@@ -22,3 +22,7 @@ Simulated camera only, no real phone. 30 pictures per condition; share read, goo
 | Round XL | 1240 | all 100 % | 100 / 100 / 100 / 67 / 0 |
 
 The heights of Mahlwinkel (193 KB, 1,325,065 values) arrived identical in 225 pictures (L) and 162 pictures (XL), with the five conditions in turn at 1080p.
+
+**The round shape reads no better than QR.** The round reader smooths the picture before it searches. With the same smoothing before `zxing-wasm`, QR 25-M and 25-L also read 100 % in all five conditions at 720p. The app's QR scanner does not do this yet; it would help it in dim light.
+
+Pictures needed: a 6 KB plan 7 (L), 7 (QR 25-M), 16 (QR 15-M, today); the heights 225 (L), 202 (QR 25-M). Not simulated: lost pictures and pictures caught between two codes. Not measured: speed on a phone.
