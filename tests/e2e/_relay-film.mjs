@@ -37,9 +37,7 @@ export async function record(page, count, size) {
 }
 
 /** Those pictures as a 30 fps camera film, which Chromium plays in a loop. `loss`: share of codes that never appear sharp. */
-export function shoot(file, pictures, size, loss) {
-    const W = 640;
-    const H = 480;
+export function shoot(file, pictures, size, loss, { W = 640, H = 480, shots = 3 } = {}) {
     const left = (W - size) >> 1;
     const top = (H - size) >> 1;
     const parts = [Buffer.from(`YUV4MPEG2 W${W} H${H} F30:1 Ip A1:1 C420jpeg\n`)];
@@ -49,9 +47,9 @@ export function shoot(file, pictures, size, loss) {
     pictures.forEach((picture, n) => {
         const next = pictures[(n + 1) % pictures.length];
         const lost = random() < loss;
-        for (let shot = 0; shot < 3; shot++) {
+        for (let shot = 0; shot < shots; shot++) {
             // The last picture of each code catches the change to the next one.
-            const mix = lost ? 0.5 : shot === 2 ? random() : 0;
+            const mix = lost ? 0.5 : shots > 2 && shot === shots - 1 ? random() : 0;
             const luma = Buffer.alloc(W * H, 24);
             for (let y = 0; y < size; y++) {
                 for (let x = 0; x < size; x++) {

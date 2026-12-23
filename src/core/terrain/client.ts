@@ -1,5 +1,6 @@
 import type { Bounds } from '../geo/geo';
 import type { Derived } from './derive';
+import type { GridHead } from './grid';
 import type { TerrainQuality } from './types';
 import type { WorkerReply, WorkerRequest } from './worker';
 
@@ -54,4 +55,12 @@ export async function decodeInWorker(bytes: ArrayBuffer): Promise<Float32Array> 
 
 export async function deriveInWorker(bounds: Bounds, quality: TerrainQuality, tiles: { key: string; bytes: ArrayBuffer }[]): Promise<Derived> {
     return (await ask({ type: 'derive', bounds, quality, tiles }, tiles.map((tile) => tile.bytes))).derived as Derived;
+}
+
+export async function packInWorker(bounds: Bounds, zoom: number, tiles: { key: string; bytes: ArrayBuffer }[]): Promise<{ head: GridHead; data: Uint8Array }> {
+    return (await ask({ type: 'pack', bounds, zoom, tiles }, tiles.map((tile) => tile.bytes))).packed as { head: GridHead; data: Uint8Array };
+}
+
+export async function unpackInWorker(head: GridHead, data: Uint8Array): Promise<{ key: string; bytes: Uint8Array }[]> {
+    return (await ask({ type: 'unpack', head, data }, [])).tiles as { key: string; bytes: Uint8Array }[];
 }

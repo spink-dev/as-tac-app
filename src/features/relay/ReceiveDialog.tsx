@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, CheckCircle2, FileUp, KeyRound, QrCode, ScanLine, ShieldCheck, ShieldOff, Video } from 'lucide-react';
-import { useT, formatDateTime, type StringKey } from '../../i18n';
+import { AlertTriangle, CheckCircle2, FileUp, KeyRound, Mountain, QrCode, ScanLine, ShieldCheck, ShieldOff, Video } from 'lucide-react';
+import { useT, formatBytes, formatDateTime, type StringKey } from '../../i18n';
 import { showDialog, useDialogs } from '../../core/store/dialogs';
 import { usePrefs } from '../../core/store/prefs';
 import { useProject } from '../../core/store/project';
@@ -13,9 +13,12 @@ import { existingKey, fingerprint, sameBytes } from '../../core/relay/keys';
 import { addAdmin, sendState } from '../../core/relay/send';
 import { acceptRoster, applyBundle, makeOffer, type Applied, type ApplyMode, type Missing, type Offer } from '../../core/relay/receive';
 import type { ChangeSummary } from '../../core/relay/content';
+import type { AreaMeta } from '../../core/areas/types';
+import { findTerrainArea, hasAsFine, takeTerrain, type TerrainParcel } from '../../core/terrain/transfer';
 import { Button, Dialog, Segmented } from '../../ui/components';
 import { startScanner, type CameraProblem } from './camera';
 import { CodeView } from './CodeView';
+import { gridSpacing } from './SendTerrain';
 import { relayErrorText } from './errors';
 import { useViewFocus } from './useViewFocus';
 import { useAwake } from './useAwake';
@@ -29,6 +32,8 @@ type View =
     | { name: 'done'; bundle: Bundle; applied: Applied; missing: Missing }
     | { name: 'key'; key: Uint8Array; person: string; print: string; plan: { id: string; name: string } | null }
     | { name: 'roster'; bytes: Uint8Array; person: string; plan: string }
+    | { name: 'ground'; parcel: TerrainParcel; area: AreaMeta; have: boolean }
+    | { name: 'groundDone'; area: AreaMeta }
     | { name: 'info'; ok: boolean; text: string }
     | { name: 'error'; text: string };
 
@@ -301,6 +306,9 @@ export function ReceiveDialog() {
                 await offerFor(received, true);
             } else if (received.kind === 'roster') {
                 await rosterReceived(received.root, received.roster);
+            } else if (received.kind === 'terrain') {
+                const area = await findTerrainArea(received.head);
+                setView(area ? { name: 'ground', parcel: received, area, have: await hasAsFine(area, received.head) } : { name: 'info', ok: false, text: t('relay.groundNoArea', { name: received.head.name }) });
             } else {
                 const project = useProject.getState().project;
                 const owner = project && (await sendState(project.id)).role === 'owner';
@@ -440,6 +448,31 @@ export function ReceiveDialog() {
                         <p>{t('relay.rosterShow', { name: view.person })}</p>
                         <Button block variant="primary" onClick={hide}>{t('common.done')}</Button>
                     </>
+                );
+            case 'ground':
+                return (
+                    <div className="stack" data-testid="relay-ground">
+                        <h3 className="relay-verdict relay-verdict--ok"><Mountain size={22} aria-hidden /> {t('relay.groundOf', { name: view.area.name })}</h3>
+                        <p className="num">{t('relay.groundFacts', { m: gridSpacing(view.parcel.head), size: formatBytes(view.parcel.data.length) })}</p>
+                        <p>{t(view.have ? 'relay.groundHave' : 'relay.groundCheck')}</p>
+                        <div className="relay-actions">
+                            <Button block variant="primary" disabled={busy} data-autofocus data-testid="relay-ground-take" onClick={() => guarded(async () => {
+                                await takeTerrain(view.area, view.parcel);
+                                setView({ name: 'groundDone', area: view.area });
+                            })}><CheckCircle2 size={20} /> {t(busy ? 'relay.groundChecking' : 'relay.groundTake')}</Button>
+                            <Button block disabled={busy} onClick={hide}>{t('common.cancel')}</Button>
+                        </div>
+                    </div>
+                );
+            case 'groundDone':
+                return (
+                    <div className="stack" data-testid="relay-ground-done">
+                        <p className="notice notice--ok" role="status"><CheckCircle2 size={18} /> <span>{t('relay.groundDone', { name: view.area.name })}</span></p>
+                        <div className="relay-actions">
+                            <Button block variant="primary" data-autofocus onClick={hide}>{t('common.done')}</Button>
+                            <Button block onClick={() => showDialog('share', { terrain: { id: view.area.id, name: view.area.name, bounds: view.area.bounds } })}><QrCode size={18} /> {t('relay.groundSend')}</Button>
+                        </div>
+                    </div>
                 );
             case 'info':
                 return (

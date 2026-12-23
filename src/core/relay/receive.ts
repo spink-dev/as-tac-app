@@ -38,7 +38,7 @@ export interface Offer {
 }
 
 /** Whether the plan's map works here. A field that ships with the app (Mahlwinkel) is put in place at once, also offline. */
-async function areaThere(id: string): Promise<boolean> {
+export async function areaThere(id: string): Promise<boolean> {
     if (await hasArea(id)) {
         return true;
     }

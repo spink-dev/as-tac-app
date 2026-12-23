@@ -41,6 +41,8 @@ export interface TerrainMeta {
     tileCount: number;
     byteSize: number;
     maxZoom: number;
+    /** Came from another phone: heights end at the area's bounds, coarser zooms are averaged. */
+    received?: boolean;
     quality: TerrainQuality;
     sources: TerrainSource[];
     /** Changes with every download, so the map never mixes two of them. */

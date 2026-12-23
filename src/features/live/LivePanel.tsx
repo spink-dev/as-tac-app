@@ -144,10 +144,14 @@ function Invite() {
             ) : null}
             {code && link ? (
                 <div className="invite">
-                    <QrSvg text={link} label={t('live.inviteCode')} />
+                    <strong>{t(role === 'admin' ? 'live.inviteForAdmin' : 'live.inviteForViewer')}</strong>
+                    <Button variant="primary" block onClick={() => void navigator.clipboard?.writeText(link).then(() => toast(t('share.linkCopied'), { tone: 'ok' }))} data-testid="invite-copy"><Copy size={18} /> {t('share.copyLink')}</Button>
                     <span className="invite__code data" data-testid="invite-code">{code.slice(0, 4)} {code.slice(4)}</span>
-                    <p className="field__hint">{t('live.inviteHint')}</p>
-                    <Button small variant="ghost" onClick={() => void navigator.clipboard?.writeText(link).then(() => toast(t('share.linkCopied'), { tone: 'ok' }))}><Copy size={16} /> {t('share.copyLink')}</Button>
+                    <p className="field__hint">{t(role === 'admin' ? 'live.inviteAdminHint' : 'live.inviteHint')}</p>
+                    <details className="relay-more" open={role === 'viewer' || undefined}>
+                        <summary>{t('live.inviteQr')}</summary>
+                        <QrSvg text={link} label={t('live.inviteCode')} />
+                    </details>
                 </div>
             ) : (
                 <Button onClick={async () => {

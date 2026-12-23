@@ -1,5 +1,10 @@
 # Changelog
 
+## Unveröffentlicht
+
+- **Gelände weitergeben:** Die Höhendaten eines Feldes gehen als dichterer bewegter Code von Gerät zu Gerät, ohne Netz und als exakte Kopie; vor dem Speichern wird jede Höhe mit dem Sender verglichen (`docs/relay.md`). Mahlwinkel: 193 KB. Nur mit simulierter Kamera geprüft.
+- **Einladung für Admins:** Link und Code stehen zuerst, der QR-Code ist zuschaltbar.
+
 ## 1.0.0-alpha.6 — 2026-12-23
 
 - **Live bearbeiten ohne Verlust:** Änderungen mehrerer Admins werden feldweise zusammengeführt (`src/core/live/merge.ts`), auch nach einer Zeit ohne Netz. Was sich widerspricht, bleibt als Eintrag stehen, bis jemand entscheidet; Entscheide lassen sich zurücknehmen. Abgelehnte Änderungen bleiben auf dem Gerät und sind gelistet. Hinweis «… bearbeitet gerade» für Besitzer und Admins.

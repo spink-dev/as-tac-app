@@ -1,8 +1,12 @@
 import { t } from '../../i18n';
+import { terrainErrorText } from '../terrain/terrainText';
 
 /** User-facing reason for a relay error code (never a raw exception text). */
 export function relayErrorText(error: unknown): string {
     const code = error instanceof Error ? error.message : String(error);
+    if (code.startsWith('terrain-')) {
+        return terrainErrorText(error);
+    }
     switch (code) {
         case 'relay-signature':
             return t('relay.errSignature');

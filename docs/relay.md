@@ -57,6 +57,29 @@ Each signed state has a revision: the clock time, but always higher than every s
 
 «Als Datei senden» uses the same signed bytes. Chrome (Android and desktop) shares only file types on a fixed list. `.astac` is not on it and is refused; `.txt` is. In Chrome, files therefore go out as `<name>.astac.txt` (`text/plain`), which the import recognises by its content. If sharing was refused, the file is downloaded and the app says so. Source: `ShareServiceImpl.java` in Chromium, read in December 2026.
 
+## Ground heights
+
+The heights of a field go the same way («Gelände» panel, code button), as a parcel of their own: `src/core/terrain/transfer.ts`.
+
+- **Exact copy.** The finest zoom that covers the whole field is sent unchanged, with a SHA-256 over all heights. The receiver unpacks, compares, and stores nothing if a single height differs. Only the field itself is sent; beyond it the map lets the relief flatten out and reads no heights. Coarser zooms are averaged on the receiver for zoomed-out drawing.
+- **Packing** (`pack.ts`): Mahlwinkel at 1.5 m is 193 KB (the download is 1.2 MB). Two hilly fields: 284 and 368 KB. Above 500 KB the next coarser zoom is sent, and the dialog shows the spacing.
+- **Not signed.** Heights are public data. The hash proves an undamaged copy, not who sent it.
+- **Denser code.** QR version 25 instead of 15: 997 instead of 412 bytes per code. The camera is asked for 1920 x 1080. «Gröber» goes back to version 15.
+
+### Why no code format of our own
+
+Simulated camera with the app's real decoder (good light, dim, glare, shaky, older camera), not real phones:
+
+| Code | Bytes per picture | Read |
+| --- | --- | --- |
+| Version 15, black and white | 412 | 100 % in all five |
+| Version 25, black and white | 997 | 100 % in all five with a 1080-line camera; 30 % in dim light with 720 lines |
+| Version 15 in colour | 1236 | 96 to 100 %, with ideal colour correction no real phone has |
+| Version 25 in colour | 2991 | 72 % in dim light with 1080 lines, 0 % with 720 |
+| Four codes side by side | varies | about half when shaky |
+
+Colour gains little over the denser plain code and depends on each phone's colour processing.
+
 ## Measured
 
 Synthetic pictures on a Mac: a 640x480 film of the code, straight and centred, with noise, blended transitions and lost codes. From opening the scanner to the result:
@@ -84,3 +107,5 @@ Open the app once on both phones with a network, add it to the home screen, open
 8. **Close the app fully and reopen it**, still in airplane mode. The plan must be there and passing it on must work.
 9. **As a file:** Galaxy with Quick Share, iPhone with AirDrop, and once through a messenger with a network. Open it on the other phone with «Datei öffnen».
 10. **Confirm the second phone as an admin**, change something on both, then combine.
+
+Then the ground, laptop to phone and phone to phone: does the dense code read at arm's length, how long does Mahlwinkel take (about 34 s expected, 15 s in the simulation), and does «Gröber» help in the dark?

@@ -6,7 +6,7 @@ import { isElevationWebp } from './decode';
 import type { Derived } from './derive';
 import { qualityOf } from './relief';
 import { MIN_ZOOM, parentOf, parseTileKey, planTiles, tileKey, type TileId } from './tiles';
-import { TERRAIN_FORMAT_VERSION, type TerrainMeta, type TerrainSource } from './types';
+import { TERRAIN_FORMAT_VERSION, type TerrainMeta, type TerrainQuality, type TerrainSource } from './types';
 
 /**
  * Elevation tiles by Mapterhorn: lossless WebP, terrarium encoding, no key. Its FAQ allows offline
@@ -159,6 +159,25 @@ export async function removeTerrain(areaId: string): Promise<void> {
         await terrainDb.contours.delete(areaId);
         await terrainDb.sets.delete(areaId);
     });
+}
+
+/** Put a complete set of tiles in place of what is stored, in one step: a failure leaves the old ground. */
+export async function storeTiles(area: { id: string; bounds: Bounds }, from: { sources: TerrainSource[]; quality: TerrainQuality }, tiles: { key: string; bytes: Uint8Array }[]): Promise<TerrainMeta> {
+    const rows = await Promise.all(tiles.map(async ({ key, bytes }) => ({
+        id: tileRowId(area.id, key), areaId: area.id, key, bytes: bytes.slice().buffer as ArrayBuffer, size: bytes.length, sha256: await sha256Hex(bytes as Uint8Array<ArrayBuffer>),
+    })));
+    const meta: TerrainMeta = {
+        areaId: area.id, formatVersion: TERRAIN_FORMAT_VERSION, bounds: area.bounds, state: 'tiles', absent: [], tileCount: rows.length,
+        byteSize: rows.reduce((sum, row) => sum + row.size, 0), maxZoom: Math.max(...tiles.map((tile) => parseTileKey(tile.key).z)),
+        quality: from.quality, sources: from.sources, received: true, revision: Date.now().toString(36), updatedAt: new Date().toISOString(),
+    };
+    await terrainDb.transaction('rw', terrainDb.sets, terrainDb.tiles, terrainDb.contours, async () => {
+        await terrainDb.tiles.where('areaId').equals(area.id).delete();
+        await terrainDb.contours.delete(area.id);
+        await terrainDb.tiles.bulkPut(rows);
+        await terrainDb.sets.put(meta);
+    });
+    return meta;
 }
 
 /** Contours, relief and exaggeration from the stored tiles; needs no network. */
