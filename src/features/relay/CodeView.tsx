@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { encode } from 'uqr';
-import { Sun } from 'lucide-react';
+import { Maximize, Sun } from 'lucide-react';
 import { createFrames, type FrameSource } from '../../core/relay/fountain';
 import { formatOf, FRAME_SIZE, joinFrames, ROUND, type RoundSpeed } from '../../core/relay/pages';
 import { drawRound, encodeRound } from '../../core/roundcode';
 import { usePrefs } from '../../core/store/prefs';
 import { useT } from '../../i18n';
 import { Button, Segmented } from '../../ui/components';
+import { ScreenWall } from './ScreenWall';
 import { useAwake } from './useAwake';
 
 type Mode = RoundSpeed | 'qr';
@@ -77,6 +78,7 @@ export function CodeView({ bytes, label, large = false }: { bytes: Uint8Array; l
     /** Frames shown so far, kept when the picture changes: the other side continues where it was. */
     const shown = useRef(0);
     const [white, setWhite] = useState(false);
+    const [screen, setScreen] = useState(false);
     const [source, setSource] = useState<FrameSource | null>(null);
     const red = usePrefs((state) => state.appearance) === 'red';
     const awake = useAwake(true);
@@ -96,7 +98,7 @@ export function CodeView({ bytes, label, large = false }: { bytes: Uint8Array; l
     }, [bytes, capacity]);
 
     useEffect(() => {
-        if (!source) {
+        if (!source || screen) {
             return;
         }
         const still = source.blocks === 1;
@@ -129,7 +131,7 @@ export function CodeView({ bytes, label, large = false }: { bytes: Uint8Array; l
             cancelAnimationFrame(request);
             window.removeEventListener('resize', redraw);
         };
-    }, [source, mode, white, red]);
+    }, [source, mode, white, red, screen]);
 
     const moving = source !== null && source.blocks > 1;
     const perSecond = FPS * (mode === 'qr' ? 1 : ROUND[mode].frames);
@@ -147,8 +149,11 @@ export function CodeView({ bytes, label, large = false }: { bytes: Uint8Array; l
                 </div>
             ) : null}
             <div className="row-gap wrap">
+                {moving && colours && mode !== 'qr' ? <Button small variant="ghost" onClick={() => setScreen(true)}><Maximize size={16} aria-hidden /> {t('relay.screenOpen')}</Button> : null}
                 {red ? <Button small variant="ghost" onClick={() => setWhite(!white)}>{t(white ? 'relay.redder' : 'relay.whiter')}</Button> : null}
             </div>
+            {moving && colours && mode !== 'qr' ? <p className="field__hint">{t('relay.screenHint')}</p> : null}
+            {screen && source ? <ScreenWall source={source} shown={shown} label={label} onClose={() => setScreen(false)} /> : null}
         </div>
     );
 }

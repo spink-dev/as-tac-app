@@ -54,6 +54,7 @@ function Scanner({ onPayload, onProblem }: { onPayload: (bytes: Uint8Array) => v
     const t = useT();
     const video = useRef<HTMLVideoElement>(null);
     const [running, setRunning] = useState(false);
+    const [wide, setWide] = useState(false);
     const [progress, setProgress] = useState({ got: 0, blocks: 0 });
     const [hint, setHint] = useState<StringKey | null>(null);
     const awake = useAwake(true);
@@ -71,6 +72,7 @@ function Scanner({ onPayload, onProblem }: { onPayload: (bytes: Uint8Array) => v
                 lastSeen = Date.now();
                 setRunning(true);
             },
+            onWide: setWide,
             onProblem: (problem) => callbacks.current.onProblem(problem),
             onResult: (result) => {
                 if (stopped) {
@@ -118,7 +120,7 @@ function Scanner({ onPayload, onProblem }: { onPayload: (bytes: Uint8Array) => v
     const part = progress.blocks > 0 ? progress.got / progress.blocks : 0;
     return (
         <div className="relay-scan">
-            <div className="relay-finder" data-found={progress.blocks > 0 || undefined}>
+            <div className="relay-finder" data-found={progress.blocks > 0 || undefined} data-wide={wide || undefined}>
                 <video ref={video} playsInline muted autoPlay aria-label={t('relay.aim')} />
             </div>
             <div className="relay-status">

@@ -104,7 +104,7 @@ async function film(from, to, loss = 0.25, factor = 1.9) {
     await from.page.waitForTimeout(300);
     const blocks = Number(await code.getAttribute('data-blocks'));
     const pictures = await record(from.page, blocks === 1 ? 1 : Math.ceil(blocks * factor), SIZE);
-    shoot(to.film, blocks === 1 ? Array(12).fill(pictures[0]) : pictures, SIZE, blocks === 1 ? 0 : loss);
+    shoot(to.film, blocks === 1 ? Array(12).fill(pictures[0]) : pictures, blocks === 1 ? 0 : loss);
     return blocks;
 }
 async function place(who, label) {

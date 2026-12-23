@@ -7,11 +7,15 @@ export interface ScannerEvents {
     onRunning: () => void;
     /** After every picture looked at. */
     onResult: (result: FrameResult | { state: 'nothing'; seen: boolean }) => void;
+    /** Whether the whole camera picture is used instead of its middle square. */
+    onWide: (wide: boolean) => void;
     onProblem: (problem: CameraProblem) => void;
 }
 
 /** Pictures larger than this only cost time; the colour code needs this much (docs/round-code.md). */
 const PICTURE = 1080;
+/** After so many pictures without a full-screen code only the middle square is looked at again. */
+const WIDE_PATIENCE = 12;
 /** Readers working side by side: one alone is too slow for the colour code on a slow phone. */
 const READERS = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1));
 
@@ -90,21 +94,37 @@ export function startScanner(video: HTMLVideoElement, events: ScannerEvents): ()
     }
 
     let lastTime = -1;
+    let wide = false;
+    let without = 0;
+    /** For full-screen codes the readers take turns evenly: together they would all read the same picture. */
+    let pause = 0;
+    let next = 0;
+    const started = new Map<Worker, number>();
     const look = () => {
         const side = Math.min(video.videoWidth, video.videoHeight);
-        if (ended || idle.length === 0 || !stream || !context || side === 0 || video.currentTime === lastTime) {
+        const now = performance.now();
+        if (ended || idle.length === 0 || (wide && now < next) || !stream || !context || side === 0 || video.currentTime === lastTime) {
             return;
         }
         lastTime = video.currentTime;
-        const size = Math.min(PICTURE, side);
-        if (canvas.width !== size) {
-            canvas.width = size;
-            canvas.height = size;
+        // What the viewfinder shows: the middle square, or everything.
+        const from = wide ? { width: video.videoWidth, height: video.videoHeight } : { width: side, height: side };
+        const scale = Math.min(1, PICTURE / side);
+        const width = Math.round(from.width * scale);
+        const height = Math.round(from.height * scale);
+        if (canvas.width !== width || canvas.height !== height) {
+            canvas.width = width;
+            canvas.height = height;
         }
-        // The square the viewfinder shows.
-        context.drawImage(video, (video.videoWidth - side) / 2, (video.videoHeight - side) / 2, side, side, 0, 0, size, size);
-        const picture = context.getImageData(0, 0, size, size);
-        idle.pop()?.postMessage({ type: 'picture', picture } satisfies ScanRequest, [picture.data.buffer]);
+        context.drawImage(video, (video.videoWidth - from.width) / 2, (video.videoHeight - from.height) / 2, from.width, from.height, 0, 0, width, height);
+        const picture = context.getImageData(0, 0, width, height);
+        const worker = idle.pop();
+        if (!worker) {
+            return;
+        }
+        started.set(worker, now);
+        next = now + pause / READERS;
+        worker.postMessage({ type: 'picture', picture } satisfies ScanRequest, [picture.data.buffer]);
     };
 
     /** Parts are put together here, one after the other, whichever reader found them. */
@@ -138,6 +158,13 @@ export function startScanner(video: HTMLVideoElement, events: ScannerEvents): ()
             }
             idle.push(worker);
             if (reply.type === 'result') {
+                const spent = performance.now() - (started.get(worker) ?? 0);
+                pause = wide ? 0.7 * (pause || spent) + 0.3 * spent : 0;
+                without = reply.wide ? 0 : without + 1;
+                if (wide !== (reply.wide || (wide && without < WIDE_PATIENCE))) {
+                    wide = !wide;
+                    events.onWide(wide);
+                }
                 if (reply.frames.length > 0) {
                     collecting = collecting.then(() => collect(reply.frames));
                 } else {

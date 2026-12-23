@@ -15,6 +15,11 @@ export function encodeRound(content: Uint8Array, look: RoundLook = 'lines', form
     if (!layout) {
         throw new Error('round-too-large');
     }
+    return { layout, look, bits: fillCells(content, layout) };
+}
+
+/** Content with length, checksum and repair as one tone per cell of the layout. */
+export function fillCells(content: Uint8Array, layout: RoundLayout): Uint8Array {
     const framed = new Uint8Array(layout.capacity + 6);
     framed[0] = content.length >>> 8;
     framed[1] = content.length & 255;
@@ -36,7 +41,7 @@ export function encodeRound(content: Uint8Array, look: RoundLook = 'lines', form
         const byte = n < layout.bytes ? words[words.length - 1 - (n % words.length)][Math.floor(n / words.length)] : 0;
         bits[layout.start + (i % cells)] |= (((byte >> (7 - (i & 7))) & 1) ^ mask[i]) * (all << Math.floor(i / cells));
     }
-    return { layout, look, bits };
+    return bits;
 }
 
 const LOGO: [number, number][][] = [

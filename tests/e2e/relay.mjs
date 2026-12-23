@@ -85,7 +85,7 @@ const blocks = Number(await admin.getByTestId('relay-code').getAttribute('data-b
 check('code-moves', blocks > 1, blocks);
 check('signed', (await admin.getByTestId('relay-facts').innerText()).includes('Von dir unterschrieben'));
 await admin.screenshot({ path: `${out}/relay-send-desktop.png` });
-shoot(film, await record(admin, Math.ceil(blocks * 1.9), SIZE), SIZE, 0.25);
+shoot(film, await record(admin, Math.ceil(blocks * 1.9), SIZE), 0.25);
 
 // The other phone: visited once with a connection, offline from then on.
 // Playwright's small headless shell has no camera support: the full Chromium is needed here.
@@ -164,7 +164,7 @@ await admin.locator('[data-testid="relay-code"][data-blocks]').waitFor();
 await admin.getByRole('radio', { name: 'QR', exact: true }).or(admin.getByRole('button', { name: 'QR', exact: true })).first().click();
 await admin.locator(`[data-testid="relay-code"][data-mode="qr"]:not([data-blocks="${blocks}"])[data-blocks]`).waitFor();
 results['qr-codes'] = Number(await admin.getByTestId('relay-code').getAttribute('data-blocks'));
-shoot(film, await record(admin, Math.ceil(results['qr-codes'] * 1.9), SIZE), SIZE, 0.25);
+shoot(film, await record(admin, Math.ceil(results['qr-codes'] * 1.9), SIZE), 0.25);
 // Received in field mode while recording an own path: mode, position and recording stay. (In a view-only
 // plan the path is kept on the device, outside the plan.)
 await phone.getByRole('button', { name: 'Feld', exact: true }).or(phone.getByRole('radio', { name: 'Feld', exact: true })).or(phone.getByRole('tab', { name: 'Feld', exact: true })).first().click();
@@ -247,7 +247,7 @@ for (const [name, value] of [['dark', 'dark'], ['red', 'red']]) {
         await phone.waitForTimeout(400);
         await phone.screenshot({ path: `${out}/relay-forward-landscape.png` });
         // Dark dots on red paper, as a camera sees them.
-        shoot(film, await record(phone, Math.ceil(blocks * 1.9), SIZE), SIZE, 0.25);
+        shoot(film, await record(phone, Math.ceil(blocks * 1.9), SIZE), 0.25);
         await phone.setViewportSize(PHONE.viewport);
     }
 }

@@ -1,7 +1,7 @@
 import { crc32, fixedTones, FORMATS, layoutOf, MASK_SEED, noiseBits, SYNC_SEED, type RoundFormat, type RoundLayout, type RoundLook } from './layout';
 import { repair } from './reedSolomon';
 
-interface Mark {
+export interface Mark {
     x: number;
     y: number;
     /** Pixels per cell. */
@@ -9,7 +9,7 @@ interface Mark {
     hits: number;
 }
 /** Maps layout coordinates to the picture. */
-type Projection = number[];
+export type Projection = number[];
 
 /** A grey picture, one byte per pixel. */
 export interface GreyPicture {
@@ -21,7 +21,7 @@ export interface GreyPicture {
 }
 
 /** Averages over squares of 2 x reach + 1 pixels: sensor noise would tear the marks apart. */
-function smooth({ data, width, height }: GreyPicture, reach: number): GreyPicture {
+export function smooth({ data, width, height }: GreyPicture, reach: number): GreyPicture {
     if (reach === 0) {
         return { data, width, height };
     }
@@ -101,7 +101,7 @@ function markRuns(dark: Uint8Array, start: number, step: number, before: number,
     return cell >= 1.5 && near(a[0] + b[0], 3) && [a[1], a[2], b[1], b[2]].every((run) => near(run, 1)) ? { shift: (b[0] - a[0] + 1) / 2, cell } : null;
 }
 
-function findMarks({ data, width, height }: GreyPicture): Mark[] {
+export function findMarks({ data, width, height }: GreyPicture, most = 16): Mark[] {
     const dark = darkness({ data, width, height });
     const marks: Mark[] = [];
     for (let y = 0; y < height; y++) {
@@ -136,11 +136,11 @@ function findMarks({ data, width, height }: GreyPicture): Mark[] {
             }
         }
     }
-    return marks.sort((a, b) => b.hits / b.cell - a.hits / a.cell).slice(0, 16);
+    return marks.sort((a, b) => b.hits / b.cell - a.hits / a.cell).slice(0, most);
 }
 
 /** The middle of the dot by weight of its darkness, finer than a pixel. */
-function refine(marks: readonly Mark[], { data, width, height }: GreyPicture): void {
+export function refine(marks: readonly Mark[], { data, width, height }: GreyPicture): void {
     for (const mark of marks) {
         for (let round = 0; round < 2; round++) {
             const reach = Math.ceil(2 * mark.cell);
@@ -175,7 +175,7 @@ function refine(marks: readonly Mark[], { data, width, height }: GreyPicture): v
 }
 
 /** Half as wide and high: less noise and a quarter of the work. */
-function halve({ data, width, height }: GreyPicture): GreyPicture {
+export function halve({ data, width, height }: GreyPicture): GreyPicture {
     const w = width >> 1;
     const h = height >> 1;
     const out = new Float32Array(w * h);
@@ -188,7 +188,7 @@ function halve({ data, width, height }: GreyPicture): GreyPicture {
 }
 
 /** Projection that takes the four `from` points to the four `to` points. */
-function project(from: readonly (readonly [number, number])[], to: readonly Mark[]): Projection | null {
+export function project(from: readonly (readonly [number, number])[], to: readonly Mark[]): Projection | null {
     const rows: number[][] = [];
     from.forEach(([x, y], i) => {
         const { x: u, y: v } = to[i];
@@ -231,7 +231,7 @@ function sample({ data, width, height }: GreyPicture, [a, b, c, d, e, f, g, h]: 
     return (LINEAR[data[at]] * (1 - tx) + LINEAR[data[at + 1]] * tx) * (1 - ty) + (LINEAR[data[at + width]] * (1 - tx) + LINEAR[data[at + width + 1]] * tx) * ty;
 }
 
-function readCells(picture: GreyPicture, projection: Projection, layout: RoundLayout, count: number): Float32Array {
+export function readCells(picture: GreyPicture, projection: Projection, layout: RoundLayout, count: number): Float32Array {
     const out = new Float32Array(count);
     for (let i = 0; i < count; i++) {
         const { x, y } = layout.cells[i];
@@ -245,7 +245,7 @@ function readCells(picture: GreyPicture, projection: Projection, layout: RoundLa
 }
 
 /** How well the innermost ring matches its fixed pattern, -1 to 1. */
-function syncMatch(values: Float32Array, pattern: Uint8Array): number {
+export function syncMatch(values: Float32Array, pattern: Uint8Array): number {
     let [mean, own] = [0, 0];
     values.forEach((value, i) => {
         mean += value / values.length;
@@ -381,7 +381,7 @@ const ROUNDS = 3;
  * Undoes blur, shake and the way the camera mixes colours. The first reading is mostly right; from it
  * the weights of each dot's surroundings, in all colours, that explain it best are learned, and so on.
  */
-function sharpen(planes: readonly GreyPicture[], projection: Projection, layout: RoundLayout, level: readonly Level[]): Float32Array[] {
+function sharpen(planes: readonly GreyPicture[], projection: Projection, layout: RoundLayout, level: readonly Level[], learn: number): Float32Array[] {
     const { cells } = layout;
     const steps = [-1.3, -0.65, 0, 0.65, 1.3].flatMap((x) => [-1.3, -0.65, 0, 0.65, 1.3].map((y) => [x, y])).filter(([x, y]) => Math.hypot(x, y) < (planes.length === 1 ? 2 : 1.4));
     const size = steps.length * planes.length + 1;
@@ -413,7 +413,7 @@ function sharpen(planes: readonly GreyPicture[], projection: Projection, layout:
         }
     }
     // A part of the cells is enough to learn from.
-    const every = Math.max(1, Math.floor(cells.length / 4500));
+    const every = Math.max(1, Math.floor(cells.length / learn));
     const factor = factorise(features, size, every);
     return level.map(({ dark }) => {
         const now = dark.slice();
@@ -519,6 +519,14 @@ export function decodeRound(picture: GreyPicture, looks: readonly RoundLook[] = 
     return { seen, content: null };
 }
 
+/** Reads the content once it is known where the cells are; `learn` is about how many of them the sharpening learns from. */
+export function readLayout(picture: GreyPicture, projection: Projection, layout: RoundLayout, learn = 4500): Uint8Array | null {
+    const planes = (layout.planes === 3 && picture.colour ? picture.colour : [picture.data]).map((data) => ({ data, width: picture.width, height: picture.height }));
+    const own = planes.map((plane) => levels(readCells(plane, projection, layout, layout.cells.length), layout));
+    const level = layout.planes === 3 ? separate(own, layout) : own;
+    return unpack(sharpen(planes, projection, layout, level, learn), layout) ?? unpack(level.map(({ dark }) => dark), layout);
+}
+
 function attempt(picture: GreyPicture, marks: readonly Mark[], looks: readonly RoundLook[], formats: readonly RoundFormat[]): { match: number; content: Uint8Array | null } {
     const layouts = looks.flatMap((look) => formats.filter((format) => !format.colour || picture.colour).map((format) => layoutOf(format, look)));
     const found: { match: number; projection: Projection; layout: RoundLayout }[] = [];
@@ -558,10 +566,7 @@ function attempt(picture: GreyPicture, marks: readonly Mark[], looks: readonly R
     }
     found.sort((a, b) => b.match - a.match);
     for (const { projection, layout } of found.slice(0, 3)) {
-        const planes = (layout.planes === 3 && picture.colour ? picture.colour : [picture.data]).map((data) => ({ data, width: picture.width, height: picture.height }));
-        const own = planes.map((plane) => levels(readCells(plane, projection, layout, layout.cells.length), layout));
-        const level = layout.planes === 3 ? separate(own, layout) : own;
-        const content = unpack(sharpen(planes, projection, layout, level), layout) ?? unpack(level.map(({ dark }) => dark), layout);
+        const content = readLayout(picture, projection, layout);
         if (content) {
             return { match: 1, content };
         }

@@ -2,6 +2,7 @@
 
 ## Unveröffentlicht
 
+- **Experiment Vollbild:** Weitergeben kann den ganzen Bildschirm als farbigen Code zeigen, rund drei- bis viermal so viel pro Bild wie «Schnell». Jede Kachel zählt einzeln, der Fortschritt bleibt beim Wechsel (`docs/screen-code.md`). Nur mit simulierter Kamera geprüft.
 - **Eigener runder Code:** Weitergeben zeigt statt eines QR-Codes den runden Code von AS-TAC, wahlweise «Schnell» (farbig, etwa viermal so viel pro Bild) oder «Sicher» (schwarzweiss). Der Empfänger erkennt die Art selbst; beim Wechsel bleibt der Fortschritt. QR bleibt als gröbste Stufe. Nur AS-TAC liest den runden Code (`docs/round-code.md`). Nur mit simulierter Kamera geprüft.
 - **Gelände weitergeben:** Die Höhendaten eines Feldes gehen als bewegter Code von Gerät zu Gerät, ohne Netz und als exakte Kopie; vor dem Speichern wird jede Höhe mit dem Sender verglichen (`docs/relay.md`). Mahlwinkel: 193 KB. Nur mit simulierter Kamera geprüft.
 - **Einladung für Admins:** Link und Code stehen zuerst, der QR-Code ist zuschaltbar.

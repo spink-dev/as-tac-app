@@ -95,19 +95,51 @@ results.facts = await one.getByTestId('relay-ground-facts').innerText();
 results.codes = blocks;
 await one.screenshot({ path: `${out}/relay-ground-send.png` });
 const SIZE = dir ? 1000 : 700;
-// Fast colour pictures carry four parts each. The sender switches to «Sicher» and back: both have to be recognised, and the progress stays.
-check('starts fast', await code.getAttribute('data-mode') === 'fast');
-const some = Math.max(6, Math.ceil(blocks / 16));
-const pictures = await record(one, some, SIZE);
-await one.getByRole('radio', { name: 'Sicher' }).or(one.getByRole('button', { name: 'Sicher' })).first().click();
-await one.locator('[data-testid="relay-code"][data-mode="safe"]').waitFor();
-await one.screenshot({ path: `${out}/relay-ground-safe.png` });
-pictures.push(...await record(one, some, SIZE));
-await one.getByRole('radio', { name: 'Schnell' }).or(one.getByRole('button', { name: 'Schnell' })).first().click();
-await one.locator('[data-testid="relay-code"][data-mode="fast"]').waitFor();
-pictures.push(...await record(one, Math.max(8, Math.ceil(blocks / 4)), SIZE));
-results.pictures = pictures.length;
-shoot(film, pictures, SIZE, dir ? 0.08 : 0.25, dir ? { W: 1920, H: 1080, shots: 2 } : { W: 960, H: 720 });
+/** As the whole-screen code, filmed with the whole camera picture; with the real field after a start in «Schnell». */
+async function filmScreen() {
+    const first = dir ? await record(one, 4, SIZE) : [];
+    const open = one.getByRole('button', { name: /Vollbild/ });
+    const wall = one.locator('[data-testid="relay-wall"][data-tiles]');
+    await one.setViewportSize({ width: 390, height: 844 });
+    await open.click();
+    await wall.waitFor();
+    await one.waitForTimeout(600);
+    check('upright', (await wall.getAttribute('data-tiles')) === '10', await wall.getAttribute('data-tiles'));
+    results.targets = await one.locator('.relay-wall button').evaluateAll((list) => list.map((item) => Math.round(item.getBoundingClientRect().height)).join());
+    await one.screenshot({ path: `${out}/relay-screen-phone.png` });
+    await one.getByRole('button', { name: 'Schliessen' }).last().click();
+    await wall.waitFor({ state: 'detached' });
+    await one.setViewportSize({ width: 1440, height: 1000 });
+    await open.click();
+    await wall.waitFor();
+    await one.waitForTimeout(600);
+    results.tiles = Number(await wall.getAttribute('data-tiles'));
+    await one.screenshot({ path: `${out}/relay-screen-send.png` });
+    const { width, height } = await wall.evaluate(({ width, height }) => ({ width, height }));
+    const scale = 0.94 * Math.min(1920 / width, 1080 / height);
+    const pictures = [...first, ...await record(one, Math.max(6, Math.ceil((1.4 * blocks) / results.tiles)), [width, height].map((side) => Math.round(side * scale)), '[data-testid="relay-wall"]')];
+    results.pictures = pictures.length;
+    shoot(film, pictures, 0, { W: 1920, H: 1080, shots: 3 });
+    await one.keyboard.press('Escape');
+    await wall.waitFor({ state: 'detached' });
+    check('back-to-the-round-code', await code.isVisible());
+}
+async function filmRound() {
+    // Fast colour pictures carry four parts each. The sender switches to «Sicher» and back: both have to be recognised, and the progress stays.
+    check('starts fast', await code.getAttribute('data-mode') === 'fast');
+    const some = Math.max(6, Math.ceil(blocks / 16));
+    const pictures = await record(one, some, SIZE);
+    await one.getByRole('radio', { name: 'Sicher' }).or(one.getByRole('button', { name: 'Sicher' })).first().click();
+    await one.locator('[data-testid="relay-code"][data-mode="safe"]').waitFor();
+    await one.screenshot({ path: `${out}/relay-ground-safe.png` });
+    pictures.push(...await record(one, some, SIZE));
+    await one.getByRole('radio', { name: 'Schnell' }).or(one.getByRole('button', { name: 'Schnell' })).first().click();
+    await one.locator('[data-testid="relay-code"][data-mode="fast"]').waitFor();
+    pictures.push(...await record(one, Math.max(8, Math.ceil(blocks / 4)), SIZE));
+    results.pictures = pictures.length;
+    shoot(film, pictures, dir ? 0.08 : 0.25, dir ? { W: 1920, H: 1080, shots: 2 } : { W: 960, H: 720 });
+}
+await (process.env.RELAY_CODE === 'screen' ? filmScreen() : filmRound());
 
 // The other device gets no height tiles from the network at all.
 const receiver = await playwright.chromium.launch({ channel: 'chromium', args: ['--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${film}`] });
@@ -125,6 +157,11 @@ await two.getByTestId('terrain-receive').first().click();
 await two.getByTestId('relay-start').or(two.getByTestId('relay-progress')).or(two.getByTestId('relay-ground')).first().waitFor();
 if (await two.getByTestId('relay-start').count()) {
     await two.getByTestId('relay-start').click().catch(() => undefined);
+}
+// The small field is through before the view widens.
+if (dir && process.env.RELAY_CODE === 'screen') {
+    await two.locator('.relay-finder[data-wide]').waitFor();
+    await two.screenshot({ path: `${out}/relay-screen-scan.png` });
 }
 await two.getByTestId('relay-ground').waitFor({ timeout: 90000 });
 results.seconds = Math.round((Date.now() - began) / 1000);
