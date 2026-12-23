@@ -131,9 +131,40 @@ function pngTile(value: (x: number, y: number) => number): Uint8Array {
 }
 
 /**
+ * Reads a grid also beyond its rectangle, only for drawing: there the edge flattens out, averaged
+ * over a stretch as long as the distance. Repeating the edge would draw streaks, a constant a cliff.
+ */
+function extended(grid: Int32Array, w: number, h: number): (x: number, y: number) => number {
+    const sums = (length: number, at: (i: number) => number) => {
+        const sum = new Float64Array(length + 1);
+        for (let i = 0; i < length; i++) {
+            sum[i + 1] = sum[i] + at(i);
+        }
+        return (middle: number, reach: number) => {
+            const from = Math.max(0, Math.min(length - 1, middle) - reach);
+            const to = Math.min(length, Math.max(0, middle) + reach + 1);
+            return (sum[to] - sum[from]) / (to - from);
+        };
+    };
+    const [left, right] = [0, w - 1].map((x) => sums(h, (y) => grid[y * w + x]));
+    const [top, bottom] = [0, h - 1].map((y) => sums(w, (x) => grid[y * w + x]));
+    return (x, y) => {
+        const dx = Math.max(-x, x - w + 1, 0);
+        const dy = Math.max(-y, y - h + 1, 0);
+        if (dx === 0 && dy === 0) {
+            return grid[y * w + x];
+        }
+        const reach = Math.max(dx, dy);
+        const inX = Math.max(0, Math.min(w - 1, x));
+        const inY = Math.max(0, Math.min(h - 1, y));
+        return Math.round(((x < 0 ? left : right)(inY, reach) * dx + (y < 0 ? top : bottom)(inX, reach) * dy) / (dx + dy));
+    };
+}
+
+/**
  * The received heights as map tiles, after checking that they equal the sent ones. Coarser zooms
- * are averaged from them (only drawn when zoomed out). Beyond the rectangle the edge is repeated
- * so the relief ends without a cliff; `heightReader` gives no heights there.
+ * are averaged from them (only drawn when zoomed out). Beyond the rectangle the ground
+ * flattens out; `heightReader` gives no heights there.
  */
 export async function unpackHeights(head: GridHead, data: Uint8Array): Promise<{ key: string; bytes: Uint8Array }[]> {
     if (head.w * head.h > MAX_CELLS) {
@@ -146,12 +177,14 @@ export async function unpackHeights(head: GridHead, data: Uint8Array): Promise<{
     let { x, y, w, h } = head;
     const tiles: { key: string; bytes: Uint8Array }[] = [];
     for (let z = head.z; z >= MIN_ZOOM; z--) {
+        const read = extended(heights, w, h);
         for (let ty = Math.floor(y / TILE_PX); ty <= Math.floor((y + h - 1) / TILE_PX); ty++) {
             for (let tx = Math.floor(x / TILE_PX); tx <= Math.floor((x + w - 1) / TILE_PX); tx++) {
-                const [grid, left, top, width, height] = [heights, tx * TILE_PX - x, ty * TILE_PX - y, w, h];
+                const left = tx * TILE_PX - x;
+                const top = ty * TILE_PX - y;
                 tiles.push({
                     key: tileKey({ z, x: tx, y: ty }),
-                    bytes: pngTile((px, py) => grid[Math.max(0, Math.min(height - 1, py + top)) * width + Math.max(0, Math.min(width - 1, px + left))]),
+                    bytes: pngTile((px, py) => read(px + left, py + top)),
                 });
             }
         }

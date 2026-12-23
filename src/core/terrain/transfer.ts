@@ -52,6 +52,9 @@ export async function packTerrain(area: { id: string; name: string; bounds: Boun
         throw new Error('terrain-none');
     }
     const keys = await tileKeys(area.id);
+    if (completeZoom(area.bounds, keys, MAX_ZOOM) === null) {
+        throw new Error('terrain-gaps');
+    }
     for (let zoom = completeZoom(area.bounds, keys, MAX_ZOOM); zoom !== null; zoom = completeZoom(area.bounds, keys, zoom - 1)) {
         const tiles: { key: string; bytes: ArrayBuffer }[] = [];
         for (const key of keys.filter((item) => parseTileKey(item).z === zoom)) {

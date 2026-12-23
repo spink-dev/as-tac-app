@@ -1,6 +1,6 @@
 // The ground of a field from one device to another by the dense moving code, filmed through Chromium's
 // fake camera, and compared height by height. Without TERRAIN_TILES only the coarsest zoom is served
-// (small and quick); with a folder of real tiles (mth_z_x_y.webp) the full field at 1.5 m is sent.
+// (one tile standing in for both that the field touches: small and quick); with a folder of real tiles (mth_z_x_y.webp) the full field at 1.5 m is sent.
 // Synthetic pictures, not phones: this proves the chain and the exact copy, not how real cameras cope.
 import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -76,7 +76,7 @@ const sender = await playwright.chromium.launch();
 const laptop = await sender.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'de-CH', timezoneId: 'Europe/Berlin', deviceScaleFactor: 2 });
 await laptop.route(/mapterhorn\.com/, async (route) => {
     const match = /\/(\d+)\/(\d+)\/(\d+)\.webp$/.exec(route.request().url());
-    const file = match && (dir ? `${dir}/mth_${match.slice(1).join('_')}.webp` : match[1] === '12' ? `${fixtures}${match.slice(1).join('-')}.webp` : null);
+    const file = match && (dir ? `${dir}/mth_${match.slice(1).join('_')}.webp` : match[1] === '12' ? `${fixtures}12-2182-1345.webp` : null);
     const headers = { 'access-control-allow-origin': '*' };
     await (file && existsSync(file) ? route.fulfill({ path: file, contentType: 'image/webp', headers }) : route.fulfill({ status: 404, headers }));
 });
@@ -95,7 +95,7 @@ results.facts = await one.getByTestId('relay-ground-facts').innerText();
 results.codes = blocks;
 await one.screenshot({ path: `${out}/relay-ground-send.png` });
 const SIZE = 700;
-const pictures = await record(one, Math.ceil(blocks * (dir ? 1.3 : 2)), SIZE);
+const pictures = await record(one, Math.max(20, Math.ceil(blocks * (dir ? 1.3 : 2))), SIZE);
 shoot(film, pictures, SIZE, dir ? 0.08 : 0.25, { W: 960, H: 720, shots: dir ? 2 : 3 });
 
 // The other device gets no height tiles from the network at all.

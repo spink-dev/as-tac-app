@@ -9,6 +9,7 @@ export const terrainStrings = {
     'terrain.resume': ['Gelände fertig laden', 'Finish terrain'],
     'terrain.pass': ['Mit Code weitergeben', 'Pass on by code'],
     'terrain.byCode': ['Mit Code empfangen', 'Receive by code'],
+    'terrain.error.gaps': ['Das Gelände hat Lücken und lässt sich so nicht vollständig weitergeben.', 'This terrain has gaps, so it cannot be passed on completely.'],
     'terrain.error.differs': ['Die empfangenen Höhen stimmen nicht mit denen des Senders überein. Es wurde nichts gespeichert. Bitte nochmals übertragen.', 'The received heights do not match the sender’s. Nothing was stored. Please transfer them again.'],
     'terrain.error.otherArea': ['Dieses Gelände gehört zu einem anderen Kartenausschnitt.', 'This terrain belongs to a different map section.'],
     'terrain.reload': ['Neu laden', 'Download again'],

@@ -12,6 +12,7 @@ const ERRORS: Record<string, StringKey> = {
     'terrain-damaged': 'terrain.error.damaged',
     'terrain-decode': 'terrain.error.damaged',
     'terrain-inexact': 'terrain.error.inexact',
+    'terrain-gaps': 'terrain.error.gaps',
     'terrain-differs': 'terrain.error.differs',
     'terrain-other-area': 'terrain.error.otherArea',
 };
