@@ -1,4 +1,4 @@
-// The ground of a field from one device to another by the dense moving code, filmed through Chromium's
+// The ground of a field from one device to another by the moving colour code, filmed through Chromium's
 // fake camera, and compared height by height. Without TERRAIN_TILES only the coarsest zoom is served
 // (one tile standing in for both that the field touches: small and quick); with a folder of real tiles (mth_z_x_y.webp) the full field at 1.5 m is sent.
 // Synthetic pictures, not phones: this proves the chain and the exact copy, not how real cameras cope.
@@ -94,9 +94,20 @@ const blocks = Number(await code.getAttribute('data-blocks'));
 results.facts = await one.getByTestId('relay-ground-facts').innerText();
 results.codes = blocks;
 await one.screenshot({ path: `${out}/relay-ground-send.png` });
-const SIZE = 700;
-const pictures = await record(one, Math.max(20, Math.ceil(blocks * (dir ? 1.3 : 2))), SIZE);
-shoot(film, pictures, SIZE, dir ? 0.08 : 0.25, { W: 960, H: 720, shots: dir ? 2 : 3 });
+const SIZE = dir ? 1000 : 700;
+// Fast colour pictures carry four parts each. The sender switches to «Sicher» and back: both have to be recognised, and the progress stays.
+check('starts fast', await code.getAttribute('data-mode') === 'fast');
+const some = Math.max(6, Math.ceil(blocks / 16));
+const pictures = await record(one, some, SIZE);
+await one.getByRole('radio', { name: 'Sicher' }).or(one.getByRole('button', { name: 'Sicher' })).first().click();
+await one.locator('[data-testid="relay-code"][data-mode="safe"]').waitFor();
+await one.screenshot({ path: `${out}/relay-ground-safe.png` });
+pictures.push(...await record(one, some, SIZE));
+await one.getByRole('radio', { name: 'Schnell' }).or(one.getByRole('button', { name: 'Schnell' })).first().click();
+await one.locator('[data-testid="relay-code"][data-mode="fast"]').waitFor();
+pictures.push(...await record(one, Math.max(8, Math.ceil(blocks / 4)), SIZE));
+results.pictures = pictures.length;
+shoot(film, pictures, SIZE, dir ? 0.08 : 0.25, dir ? { W: 1920, H: 1080, shots: 2 } : { W: 960, H: 720 });
 
 // The other device gets no height tiles from the network at all.
 const receiver = await playwright.chromium.launch({ channel: 'chromium', args: ['--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${film}`] });
@@ -146,4 +157,5 @@ await one.screenshot({ path: `${out}/relay-ground-original.png` });
 await sender.close();
 await receiver.close();
 console.log(JSON.stringify({ results, errors }, null, 1));
+console.log(errors.length ? `check failed: ${errors.join('; ')}` : 'no page errors');
 process.exit(errors.length ? 1 : 0);

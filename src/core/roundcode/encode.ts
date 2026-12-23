@@ -47,8 +47,23 @@ const LOGO: [number, number][][] = [
 const COLOURS = Array.from({ length: 8 }, (_, tone) => `#${[1, 2, 4].map((bit) => (tone & bit ? '00' : 'ff')).join('')}`);
 const fixed = (n: number) => n.toFixed(3).replace(/\.?0+$/, '');
 
-/** The code as SVG: rings of dots and lines, `ink` for the data, `accent` only for the logo and its ring. */
-export function roundSvg(code: RoundCode, { ink = '#000', paper = '#fff', accent = ink }: { ink?: string; paper?: string; accent?: string } = {}): string {
+export interface RoundDrawing {
+    /** Half the side of the square picture, in cells; the origin is the centre. */
+    size: number;
+    /** Lines with round ends for each of the eight colours (index: the light that is missing). */
+    lines: { path: string; tone: number }[];
+    width: number;
+    marks: readonly [number, number][];
+    logo: string;
+}
+export interface RoundColours {
+    ink?: string;
+    paper?: string;
+    /** Only for the logo. */
+    accent?: string;
+}
+
+function drawing(code: RoundCode): RoundDrawing {
     const { layout: { cells, at, marks, format }, look, bits } = code;
     const width = look === 'dots' ? 0.86 : 0.8;
     const dark = (ring: number, index: number) => {
@@ -92,8 +107,43 @@ export function roundSvg(code: RoundCode, { ink = '#000', paper = '#fff', accent
     const size = format.outer + MARGIN;
     const scale = (format.inner - 1.5) / 27;
     const logo = LOGO.map((shape) => `M${shape.map(([x, y]) => `${fixed((x - 24.5) * scale)} ${fixed((y - 20) * scale)}`).join('L')}Z`).join('');
+    return { size, width, marks, logo, lines: paths.map((path, tone) => ({ path, tone })).filter(({ path }) => path) };
+}
+
+const colourOf = (tone: number, ink: string) => (tone === 7 ? ink : COLOURS[tone]);
+
+/** The code as SVG: rings of dots and lines. */
+export function roundSvg(code: RoundCode, { ink = '#000', paper = '#fff', accent = ink }: RoundColours = {}): string {
+    const { size, width, marks, logo, lines } = drawing(code);
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-size} ${-size} ${2 * size} ${2 * size}"><circle r="${size}" fill="${paper}"/>`
-        + `<g fill="none" stroke-width="${width}" stroke-linecap="round">${paths.map((path, tone) => (path ? `<path d="${path}" stroke="${tone === 7 ? ink : COLOURS[tone]}"/>` : '')).join('')}</g>`
+        + `<g fill="none" stroke-width="${width}" stroke-linecap="round">${lines.map(({ path, tone }) => `<path d="${path}" stroke="${colourOf(tone, ink)}"/>`).join('')}</g>`
         + marks.map(([x, y]) => `<g transform="translate(${fixed(x)} ${fixed(y)})"><circle r="1.5" fill="${ink}"/><circle r="3" fill="none" stroke="${ink}"/></g>`).join('')
         + `<path d="${logo}" fill="${accent}"/></svg>`;
+}
+
+/** The same on a canvas of `side` pixels; the paper is left transparent. */
+export function drawRound(context: CanvasRenderingContext2D, side: number, code: RoundCode, { ink = '#000', accent = ink }: RoundColours = {}): void {
+    const { size, width, marks, logo, lines } = drawing(code);
+    const scale = side / (2 * size);
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, side, side);
+    context.setTransform(scale, 0, 0, scale, side / 2, side / 2);
+    context.lineCap = 'round';
+    context.lineWidth = width;
+    for (const { path, tone } of lines) {
+        context.strokeStyle = colourOf(tone, ink);
+        context.stroke(new Path2D(path));
+    }
+    context.fillStyle = context.strokeStyle = ink;
+    context.lineWidth = 1;
+    for (const [x, y] of marks) {
+        context.beginPath();
+        context.arc(x, y, 1.5, 0, 2 * Math.PI);
+        context.fill();
+        context.beginPath();
+        context.arc(x, y, 3, 0, 2 * Math.PI);
+        context.stroke();
+    }
+    context.fillStyle = accent;
+    context.fill(new Path2D(logo));
 }

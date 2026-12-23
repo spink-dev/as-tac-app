@@ -1,6 +1,6 @@
 # Passing plans from phone to phone without a network
 
-One device shows the plan as a moving QR code («Weitergeben»), another films it («Empfangen»). It needs no network, account or Bluetooth, and works the same on iPhone and Android because it only uses the screen and the camera. Everyone who received a plan can pass it on, unchanged.
+One device shows the plan as a moving round code («Weitergeben»), another films it («Empfangen»). It needs no network, account or Bluetooth, and works the same on iPhone and Android because it only uses the screen and the camera. Everyone who received a plan can pass it on, unchanged.
 
 **No real phone has tested this yet.** All figures below come from Chromium on a Mac with synthetic camera pictures. The checklist at the end is the missing part.
 
@@ -14,9 +14,9 @@ One device shows the plan as a moving QR code («Weitergeben»), another films i
 | Decision | `decide.ts`, `receive.ts` | What a received plan may do here |
 | Screen | `src/features/relay/` | Dialogs, camera, scanner worker |
 
-- **Codes:** QR version 15, level M, 10 per second, 396 bytes of plan each. «Gröber und langsamer» uses version 10 at 6 per second. Small contents fit one still code. In red light the paper is red and the dots stay dark; codes are never inverted.
+- **Codes:** AS-TAC's own round code (`docs/round-code.md`), 10 pictures per second. «Sicher» is black and white with one part of 893 bytes per picture, «Schnell» is in colour with four parts. Both use the same parts, so switching keeps the progress. «QR» (version 15, 412 bytes) is the coarsest and starts over. Plans start with «Sicher», ground heights with «Schnell». Small contents fit one still picture. In red light the paper is red, so «Schnell» is offered only on white paper; codes are never inverted.
 - **Check at the end:** a SHA-256 of the whole content. If it does not match, everything collected is thrown away and the scan starts over.
-- **Scanner:** `zxing-wasm` in a worker. Its WebAssembly file ships with the app and is precached; it loads only when the camera starts and never from a CDN.
+- **Scanner:** up to three workers look at camera pictures of up to 1080 x 1080 side by side, each for the round code and the QR code. The receiver needs no setting. For QR, `zxing-wasm` ships with the app and is precached; it loads only when the camera starts and never from a CDN.
 - **Hostile input:** at most 256 KB per transfer and 8 MB unpacked, then the usual plan validation. Random or broken codes are ignored or refused with a text.
 
 ### Which state wins
@@ -64,30 +64,20 @@ The heights of a field go the same way («Gelände» panel, code button), as a p
 - **Exact copy.** The finest zoom that covers the whole field is sent unchanged, with a SHA-256 over all heights. The receiver unpacks, compares, and stores nothing if a single height differs. Only the field itself is sent; beyond it the map lets the relief flatten out and reads no heights. Coarser zooms are averaged on the receiver for zoomed-out drawing.
 - **Packing** (`pack.ts`): Mahlwinkel at 1.5 m is 193 KB (the download is 1.2 MB). Two hilly fields: 284 and 368 KB. Above 500 KB the next coarser zoom is sent, and the dialog shows the spacing.
 - **Not signed.** Heights are public data. The hash proves an undamaged copy, not who sent it.
-- **Denser code.** QR version 25 instead of 15: 997 instead of 412 bytes per code. The camera is asked for 1920 x 1080. «Gröber» goes back to version 15.
-
-### Why no code format of our own
-
-Simulated camera with the app's real decoder (good light, dim, glare, shaky, older camera), not real phones:
-
-| Code | Bytes per picture | Read |
-| --- | --- | --- |
-| Version 15, black and white | 412 | 100 % in all five |
-| Version 25, black and white | 997 | 100 % in all five with a 1080-line camera; 30 % in dim light with 720 lines |
-| Version 15 in colour | 1236 | 96 to 100 %, with ideal colour correction no real phone has |
-| Version 25 in colour | 2991 | 72 % in dim light with 1080 lines, 0 % with 720 |
-| Four codes side by side | varies | about half when shaky |
-
-Colour gains little over the denser plain code and depends on each phone's colour processing.
+- **Colour code.** The camera is asked for 1920 x 1080. «Sicher» is the fallback.
 
 ## Measured
 
 Synthetic pictures on a Mac: a 640x480 film of the code, straight and centred, with noise, blended transitions and lost codes. From opening the scanner to the result:
 
+With QR version 15, before the round code:
+
 | Plan | Codes needed | Lost codes | Time |
 | --- | --- | --- | --- |
 | Mission 24 template, 90 objects, about 6 KB | 16 | 25 % | 3.0 s |
 | 432 objects, about 16.6 KB | 42 | 40 % | 6.2 s |
+
+With the round code: the Mission 24 template arrives in 1.2 s («Sicher», 640x480 film). The full ground of Mahlwinkel (193 KB) arrives in 5 s from a 1920x1080 film in colour in which the sender switches from «Schnell» to «Sicher» and back; 400 of 400 compared heights are identical.
 
 One run each. Shaking hands, reflections, tilted phones, dirt and dim screens are not in these figures.
 
@@ -108,4 +98,4 @@ Open the app once on both phones with a network, add it to the home screen, open
 9. **As a file:** Galaxy with Quick Share, iPhone with AirDrop, and once through a messenger with a network. Open it on the other phone with «Datei öffnen».
 10. **Confirm the second phone as an admin**, change something on both, then combine.
 
-Then the ground, laptop to phone and phone to phone: does the dense code read at arm's length, how long does Mahlwinkel take (about 34 s expected, 15 s in the simulation), and does «Gröber» help in the dark?
+Then the ground, laptop to phone and phone to phone: does «Schnell» read, at which distance, and how long does Mahlwinkel take (5 s in the simulation)? Then the same with «Sicher», in the dark, with a night mode (warm screen colours) on, and with an older phone. Does «Code erkannt, aber nicht lesbar» appear when «Schnell» does not work?

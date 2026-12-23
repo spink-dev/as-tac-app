@@ -1,7 +1,7 @@
 // Helpers of relay.mjs and relay-admins.mjs: films the code on one screen for the fake camera of another browser.
 import { writeFileSync } from 'node:fs';
 
-/** The code on screen as grey pictures (one per shown code), scaled to `size`. */
+/** The code on screen as colour pictures (one per shown code; red, green, blue), scaled to `size`. */
 export async function record(page, count, size) {
     const list = await page.evaluate(async ({ count, size }) => {
         const code = document.querySelector('[data-testid="relay-code"]');
@@ -18,13 +18,15 @@ export async function record(page, count, size) {
             context.fillRect(0, 0, size, size);
             context.drawImage(code, 0, 0, size, size);
             const { data } = context.getImageData(0, 0, size, size);
-            const grey = new Uint8Array(size * size);
-            for (let i = 0; i < grey.length; i++) {
-                grey[i] = data[i * 4] * 0.299 + data[i * 4 + 1] * 0.587 + data[i * 4 + 2] * 0.114;
+            const seen = new Uint8Array(3 * size * size);
+            for (let i = 0; i < size * size; i++) {
+                for (let c = 0; c < 3; c++) {
+                    seen[i * 3 + c] = data[i * 4 + c];
+                }
             }
             let text = '';
-            for (let i = 0; i < grey.length; i += 8192) {
-                text += String.fromCharCode(...grey.subarray(i, i + 8192));
+            for (let i = 0; i < seen.length; i += 8192) {
+                text += String.fromCharCode(...seen.subarray(i, i + 8192));
             }
             if (text !== last) {
                 last = text;
@@ -43,7 +45,9 @@ export function shoot(file, pictures, size, loss, { W = 640, H = 480, shots = 3 
     const parts = [Buffer.from(`YUV4MPEG2 W${W} H${H} F30:1 Ip A1:1 C420jpeg\n`)];
     let seed = 7;
     const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
-    const chroma = Buffer.alloc((W * H) / 2, 128);
+    // Every colour of the camera also sees some of the others; the film has colour at half the resolution.
+    const MIX = [[0.78, 0.18, 0.04], [0.14, 0.72, 0.14], [0.04, 0.24, 0.72]];
+    const seen = [0, 0, 0];
     pictures.forEach((picture, n) => {
         const next = pictures[(n + 1) % pictures.length];
         const lost = random() < loss;
@@ -51,14 +55,25 @@ export function shoot(file, pictures, size, loss, { W = 640, H = 480, shots = 3 
             // The last picture of each code catches the change to the next one.
             const mix = lost ? 0.5 : shots > 2 && shot === shots - 1 ? random() : 0;
             const luma = Buffer.alloc(W * H, 24);
+            const blue = new Float32Array((W * H) / 4);
+            const red = new Float32Array((W * H) / 4);
             for (let y = 0; y < size; y++) {
                 for (let x = 0; x < size; x++) {
-                    const i = y * size + x;
-                    const value = picture[i] * (1 - mix) + next[i] * mix;
+                    const i = 3 * (y * size + x);
+                    for (let c = 0; c < 3; c++) {
+                        seen[c] = 0;
+                        for (let k = 0; k < 3; k++) {
+                            seen[c] += MIX[c][k] * (picture[i + k] * (1 - mix) + next[i + k] * mix);
+                        }
+                    }
+                    const value = seen[0] * 0.299 + seen[1] * 0.587 + seen[2] * 0.114;
                     luma[(y + top) * W + x + left] = Math.max(16, Math.min(235, 20 + value * 0.8 + (random() - 0.5) * 36));
+                    const at = ((y + top) >> 1) * (W / 2) + ((x + left) >> 1);
+                    blue[at] += ((seen[2] - value) * 0.564 * 0.8) / 4;
+                    red[at] += ((seen[0] - value) * 0.713 * 0.8) / 4;
                 }
             }
-            parts.push(Buffer.from('FRAME\n'), luma, chroma);
+            parts.push(Buffer.from('FRAME\n'), luma, Buffer.from(blue.map((v) => 128 + v)), Buffer.from(red.map((v) => 128 + v)));
         }
     });
     writeFileSync(file, Buffer.concat(parts));

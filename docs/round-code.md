@@ -1,6 +1,6 @@
-# Round code (study)
+# Round code
 
-AS-TAC's own code instead of a QR code: rings of dots and lines around the logo. `src/core/roundcode` draws and reads it. **It is not used by the app yet.**
+AS-TAC's own code instead of a QR code: rings of dots and lines around the logo. `src/core/roundcode` draws and reads it; `docs/relay.md` says how the app uses it (look `lines`, sizes L and XL colour, and the smallest that fits for still codes).
 
 - **Layout:** one bit per cell on concentric rings. The look is only drawing: `lines` joins neighbours along a ring, `rays` joins them outwards, `dots` joins nothing. Four round marks give position, size and tilt; the innermost ring carries a fixed pattern that tells direction and size.
 - **No wrong content:** Reed-Solomon repair (26 % of the bytes) and a CRC-32 per picture. A picture is read exactly or not at all. A transfer of several pictures goes through `fountain.ts`, which checks the whole again.
@@ -25,7 +25,7 @@ Simulated camera only, no real phone. 30 pictures per condition; share read, goo
 
 The heights of Mahlwinkel (193 KB, 1,325,065 values) arrived identical in 225 pictures (L) and 162 pictures (XL), with the five conditions in turn at 1080p.
 
-**The round shape reads no better than QR.** The round reader smooths the picture before it searches. With the same smoothing before `zxing-wasm`, QR 25-M and 25-L also read 100 % in all five conditions at 720p. The app's QR scanner does not do this yet; it would help it in dim light.
+**The round shape reads no better than QR.** The round reader smooths the picture before it searches. With the same smoothing before `zxing-wasm`, QR 25-M and 25-L also read 100 % in all five conditions at 720p. The app's QR scanner does not do this.
 
 Pictures needed: a 6 KB plan 7 (L), 7 (QR 25-M), 16 (QR 15-M, today); the heights 225 (L), 202 (QR 25-M). Not simulated: lost pictures and pictures caught between two codes. Not measured: speed on a phone.
 
@@ -53,6 +53,6 @@ Limit, before the colour ring was added (1080p, 6 to 10 pictures): outer radius 
 | XL colour | 1080p, mixes colours badly | 3 in parallel, four times slower | 8.0 s |
 | L colour | 720p | 3 in parallel, four times slower | 8.5 s |
 
-So the app needs about three readers in parallel, and a black and white fallback for poor cameras in dim light. XL colour on a 720p camera is too dense: use L.
+So the app runs up to three readers in parallel and has a black and white fallback («Sicher») for poor cameras in dim light and for 720p cameras, where XL colour is too dense. L colour is not offered. The app puts four parts of 893 bytes into an XL picture (3573 of 3726 bytes), so that both kinds share the same parts.
 
 The gain comes from the colour and the reader, not from the round shape. Not tested: any real phone or screen, warm-coloured screens (night modes), the app's red light mode.

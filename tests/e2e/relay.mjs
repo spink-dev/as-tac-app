@@ -160,7 +160,11 @@ await admin.keyboard.press('Escape');
 check('admin-edited', more === elements + 1, `${more}/${elements + 1}`);
 await openWorkspaceSend(admin);
 await admin.locator('[data-testid="relay-code"][data-blocks]').waitFor();
-shoot(film, await record(admin, Math.ceil(blocks * 1.9), SIZE), SIZE, 0.25);
+// This update goes as the QR code, the coarsest kind; the receiver is not told.
+await admin.getByRole('radio', { name: 'QR', exact: true }).or(admin.getByRole('button', { name: 'QR', exact: true })).first().click();
+await admin.locator(`[data-testid="relay-code"][data-mode="qr"]:not([data-blocks="${blocks}"])[data-blocks]`).waitFor();
+results['qr-codes'] = Number(await admin.getByTestId('relay-code').getAttribute('data-blocks'));
+shoot(film, await record(admin, Math.ceil(results['qr-codes'] * 1.9), SIZE), SIZE, 0.25);
 // Received in field mode while recording an own path: mode, position and recording stay. (In a view-only
 // plan the path is kept on the device, outside the plan.)
 await phone.getByRole('button', { name: 'Feld', exact: true }).or(phone.getByRole('radio', { name: 'Feld', exact: true })).or(phone.getByRole('tab', { name: 'Feld', exact: true })).first().click();

@@ -54,7 +54,7 @@ export function SendTerrain({ area, onClose }: { area: TerrainArea; onClose: () 
         }
         return (
             <>
-                <CodeView bytes={view.bytes} dense label={t('relay.groundLabel', { name: area.name })} />
+                <CodeView bytes={view.bytes} large label={t('relay.groundLabel', { name: area.name })} />
                 <div className="relay-facts" data-testid="relay-ground-facts">
                     <strong>{area.name}</strong>
                     <span className="num">{t('relay.groundFacts', { m: gridSpacing(view.head), size: formatBytes(view.bytes.length) })}</span>

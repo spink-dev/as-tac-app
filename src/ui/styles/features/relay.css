@@ -27,6 +27,21 @@
     background: var(--ink);
 }
 
+.relay-code[data-round] {
+    border-radius: 50%;
+}
+
+.relay-code[data-round] canvas {
+    image-rendering: auto;
+}
+
+.relay-modes {
+    display: grid;
+    justify-items: center;
+    gap: var(--sp-1);
+    text-align: center;
+}
+
 .relay-code canvas {
     display: block;
     width: 100%;

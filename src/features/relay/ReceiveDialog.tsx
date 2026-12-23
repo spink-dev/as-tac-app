@@ -64,6 +64,7 @@ function Scanner({ onPayload, onProblem }: { onPayload: (bytes: Uint8Array) => v
             return;
         }
         let lastSeen = Date.now();
+        let unread = 0;
         let stopped = false;
         const stop = startScanner(video.current, {
             onRunning: () => {
@@ -77,7 +78,11 @@ function Scanner({ onPayload, onProblem }: { onPayload: (bytes: Uint8Array) => v
                 }
                 switch (result.state) {
                     case 'nothing':
-                        if (Date.now() - lastSeen > 6000) {
+                        unread = result.seen ? unread + 1 : unread;
+                        if (unread >= 12) {
+                            // The code is in view, but this camera cannot tell its dots apart.
+                            setHint('relay.unreadable');
+                        } else if (Date.now() - lastSeen > 6000) {
                             setHint('relay.aimLong');
                         }
                         return;
@@ -99,6 +104,7 @@ function Scanner({ onPayload, onProblem }: { onPayload: (bytes: Uint8Array) => v
                         return;
                     default:
                         lastSeen = Date.now();
+                        unread = 0;
                         setHint(null);
                         setProgress({ got: result.got, blocks: result.blocks });
                 }
